@@ -3,9 +3,12 @@
 
 # @deckyard/discord
 
-Posts messages to a [Discord™](https://discord.com) channel through a channel
-[webhook](https://discord.com/developers/docs/resources/webhook), using
-Jennifer's `http` module. The full API is on the
+Talks to [Discord™](https://discord.com) with Jennifer's `http` module: posts
+to a channel through a
+[webhook](https://discord.com/developers/docs/resources/webhook), answers
+slash commands and buttons as a bot through an
+[interactions endpoint](https://discord.com/developers/docs/interactions/overview),
+and sends and edits messages with a bot token. The full API is on the
 [cheatsheet](cheatsheet.md).
 
 ## Conventions
@@ -78,13 +81,111 @@ def r as http.Response init discord.sendMessage($url, discord.noMentions($m));
 
 `send` has no such option; use `sendMessage` for untrusted text.
 
+## A bot: slash commands and buttons
+
+A bot that answers commands needs no permanent connection. Discord posts each
+slash command and button press to an HTTPS endpoint of yours, the
+*interactions endpoint URL* on the developer portal, signed with the
+application's key. `serveInteraction` checks the signature, answers
+Discord's PING, and calls your handler:
+
+```jennifer
+func roll(i as discord.Interaction) {
+    def dice as string init discord.optionOr($i, "dice", "1d6");
+    if (not regex.matches('^[1-9][0-9]?d[1-9][0-9]{0,3}$', $dice)) {
+        return discord.replyEphemeral("Write it like /roll 2d6.");
+    }
+    def m as discord.Message init discord.content(discord.message(), "rolling " + $dice);
+    $m = discord.buttonRow($m, [discord.button("Again", "again:" + $dice)]);
+    return discord.replyMessage(discord.noMentions($m));
+}
+
+func again(i as discord.Interaction) {
+    return discord.updateMessage(discord.content(discord.message(), "rolled again: " + $i.customId[6..]));
+}
+
+def endpoint as discord.Interactions init discord.interactions(os.getEnv("DISCORD_PUBLIC_KEY"));
+$endpoint = discord.onCommand($endpoint, "roll", roll);
+$endpoint = discord.onComponent($endpoint, "again:", again);
+
+func interactionRoute(ctx as web.Context) {
+    discord.serveInteraction($endpoint, $ctx);
+}
+```
+
+- **The signature comes first.** A request whose `X-Signature-Ed25519` does
+  not verify against the public key over `X-Signature-Timestamp` + body, or
+  whose timestamp is more than 5 minutes off, gets 401 before its body is
+  parsed. Discord tests the endpoint with such requests when you save the URL.
+- **Handlers return the answer**: `reply` and `replyEphemeral` (text,
+  mentions off), `replyMessage` (embeds, buttons), `updateMessage` (replace
+  the message a button is on; parts it leaves out are cleared),
+  `deferReply` / `deferUpdate` (answer later). A response Discord would
+  refuse (text over 2000 characters, an update answering a command) throws:
+  Discord itself would only show the user "This interaction failed".
+- **Check what goes into a custom id.** It is 1-100 characters; build it
+  from validated input, as `roll` does, or the button throws.
+- **3 seconds.** Discord drops an interaction not answered in time. For slow
+  work, return `deferReply(false)` and send the result with `editReply` (or
+  more messages with `followUp`), using the interaction's own token for up to
+  15 minutes.
+- **Dispatch**: commands by name (slash commands, and user or message
+  commands by their display name), buttons by the longest matching custom
+  id prefix; anything without a handler gets an ephemeral "no handler" note,
+  an autocomplete an empty choice list.
+  `handleInteraction` is the same without `web`, for tests or another server.
+
+## Commands and messages with a bot token
+
+The bot token (developer portal, Bot) authorizes REST calls as the bot.
+Register the commands once, at deploy time:
+
+```jennifer
+def bot as discord.Client init discord.bot(os.getEnv("DISCORD_BOT_TOKEN"));
+def roll as discord.SlashCommand init discord.withOption(
+    discord.slashCommand("roll", "Roll dice"),
+    "dice",
+    "Like 2d6",
+    "string",
+    false);
+discord.setGlobalCommands($bot, $appId, [$roll]);
+```
+
+`setGuildCommands` registers them in one server, where they appear at once;
+global ones can take a while. Both replace the whole list. `createMessage`
+and `editMessage` post and edit as the bot in a channel it may write to; an
+edit clears the content, embeds or buttons the new message leaves out.
+Names, descriptions, option order and ids are checked before anything is
+sent.
+
 ## Errors
 
-`send` and `sendMessage` return the `http.Response` and do not inspect it.
-Discord answers `204` on success; a deleted webhook is a `404` response and a
-malformed payload a `400`, not errors. A webhook URL that is not `https://`
-throws an error of kind `discord`; a transport failure (no network, refused
-connection, TLS) throws from `http`.
+The webhook sends (`send`, `sendMessage`) return the `http.Response` and do
+not inspect it: Discord answers `204` on success, a deleted webhook is a
+`404` response. The bot calls throw a `DiscordError` (kind `"discord"`) for
+every answer outside 2xx, with the HTTP `status`, Discord's JSON error `code`
+(`50013` missing permissions, `10003` unknown channel, ...), and under a rate
+limit (`429`) `retryAfterMs`, `global` and the route's `bucket`; an answer
+that arrived but cannot be read keeps its status too. An input the deck
+refuses is a `DiscordError` with `status` 0, which always means nothing was
+sent. A transport failure (no network, refused connection, TLS, a broken
+answer) throws from `http` with its own kind.
+
+Discord limits each route bucket and the bot as a whole. `waitForRetry`
+sleeps the time a 429 asks for and returns true, so a call can be retried:
+
+```jennifer
+while (true) {
+    try {
+        discord.createMessage($bot, $channel, $m);
+        break;
+    } catch (e) {
+        if ($e.kind != "discord" or not discord.waitForRetry($e, 10000)) {
+            throw $e;
+        }
+    }
+}
+```
 
 ## Runtime
 
@@ -95,7 +196,7 @@ rendering messages works on both.
 ## Moving from `@jennifer/discord`
 
 Up to 0.1.0 this deck was `@jennifer/discord`. Change the `[decks]` entry to
-`"@deckyard/discord" = "^0.2.0"` and the imports:
+`"@deckyard/discord" = "^0.3.0"` and the imports:
 
 ```jennifer
 import "@deckyard/discord/" as discord;
@@ -117,7 +218,9 @@ import "@deckyard/discord/" as discord;    # after: jvc add @deckyard/discord
 Three things differ from the module: the deck adds `noMentions` and the
 `Message.allowedMentions` field behind it (so a `Message{...}` literal needs
 the extra field), `embed` refuses an out-of-range colour, and a webhook URL
-that is not `https://`, which the module would have sent, throws.
+that is not `https://`, which the module would have sent, throws. Since 0.3.0
+`Message` also has `components` (buttons), its errors are `DiscordError`s,
+and the bot functions above are new.
 
 ## Trademarks
 
