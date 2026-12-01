@@ -4,14 +4,19 @@
 [![Documentation](https://img.shields.io/badge/docs-github%20pages-blue)](https://deckyard.github.io/deck-discord/)
 [![release](https://img.shields.io/github/v/release/deckyard/deck-discord)](https://github.com/deckyard/deck-discord/releases/latest)
 
-Posts messages to a [Discord™](https://discord.com) channel through a webhook
-from a [Jennifer](https://jennifer-lang.dev/) program, from plain text to
-embeds with fields, footer and author. Replaces the `discord` module of
-Jennifer's standard library (shipped since 0.18.0, deprecated from 0.26.0,
-removed in 0.28.0); the API is unchanged, only the import differs.
+Talks to [Discord™](https://discord.com) from a
+[Jennifer](https://jennifer-lang.dev/) program: posts to a channel through a
+webhook, from plain text to embeds and buttons; answers slash commands and
+button presses through a signature-checked interactions endpoint in a `web`
+app; and sends and edits messages and registers commands with a bot token.
+Replaces the `discord` module of Jennifer's standard library (shipped since
+0.18.0, deprecated from 0.26.0, removed in 0.28.0) with the same webhook API
+and more; only the import differs.
+
+This deck is part of [Deckyard](https://github.com/deckyard), community decks for [Jennifer](https://jennifer-lang.dev/).
 
 Up to 0.1.0 this deck was `@jennifer/discord`. To switch, change the `[decks]`
-entry to `"@deckyard/discord" = "^0.2.0"` and the imports to `"@deckyard/discord/"`.
+entry to `"@deckyard/discord" = "^0.3.0"` and the imports to `"@deckyard/discord/"`.
 
 **[Documentation](https://deckyard.github.io/deck-discord/)**
 
@@ -35,7 +40,8 @@ io.printf("%d\n", $r.status);   # 204; a deleted webhook is 404, not an error
 ```
 
 `examples/send.j` builds a message with an embed, prints its payload and
-posts it when `DISCORD_WEBHOOK_URL` is set.
+posts it when `DISCORD_WEBHOOK_URL` is set; `examples/bot.j` is a dice bot on
+the interactions endpoint.
 
 ## Requirements
 

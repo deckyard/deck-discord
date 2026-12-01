@@ -1,6 +1,6 @@
 [package]
 name = "@deckyard/discord"
-version = "0.2.0"
+version = "0.3.0"
 description = "Post messages to a Discord channel through a webhook"
 license = "LGPL-3.0-only"
 authors = ["mplx <mplx@jennifer-lang.dev>"]
