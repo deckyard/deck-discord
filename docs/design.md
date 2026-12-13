@@ -17,12 +17,16 @@ The deck talks to Discord™ three ways:
   `followUp` / `editReply` with the interaction token.
 - **REST with a bot token:** `createMessage`, `editMessage`, and command
   registration (`setGlobalCommands`, `setGuildCommands`).
+- **The gateway** for bots that read: `gateway` / `gatewayWith` keep the
+  WebSocket connection (identify, heartbeat, resume), `nextEvent` hands out
+  typed events (messages, reactions, members; any other dispatch as JSON
+  text) from a bounded queue.
 
 Out of scope:
 
-- **The gateway.** A bot that reads messages, rather than answering
-  commands, needs the live websocket connection (identify, heartbeat,
-  resume). It is a separate step, listed in Deckyard's ideas.
+- **Gateway sharding, compression and sends** other than heartbeat,
+  Identify and Resume (presence, voice, member requests). One shard covers
+  2,500 servers.
 - **Attachments and uploads**, select menus, modals, autocomplete answers,
   threads and forum channels. Autocomplete and modal interactions are parsed
   and tagged, and get the "no handler" answer.
@@ -101,6 +105,46 @@ Out of scope:
   the module. `send` has no such option; untrusted text goes through
   `sendMessage`.
 
+### The gateway
+
+- **One task owns the connection.** The driver task is the only writer to
+  the socket and the only holder of the session (id, resume URL, last
+  sequence number); a reader task per connection only passes messages on.
+  Everything reaches the driver through one channel: frames tagged with
+  their connection's number (a stale reader's are dropped), `nextEvent`'s
+  requests and `closeGateway`. No state is shared, so no lock is needed.
+  The driver's state is one value, the session and the current connection's
+  phase, which one function per event takes and returns (connect, timer,
+  frame, failure); the event queue stays outside it, because before Jennifer
+  0.29.0 handing a value to a function and back copies it.
+- **The heartbeat runs on the driver,** which waits on its channel with
+  `recvTimeout` up to the next beat. It never waits on the caller, so a slow
+  `nextEvent` loop cannot starve the heartbeat. A beat not acknowledged by
+  the next is a zombie connection: dropped with close 4000 and resumed.
+- **The queue is the driver's list, handed out on request.** `nextEvent`
+  asks, the driver answers from the queue or with the next event. The driver
+  therefore never blocks on a slow reader. A full queue fails the gateway
+  with `"limit"` after the queued events are read: dropping events would
+  break the sequence the caller sees, blocking would stop the heartbeat.
+- **Strict messages.** A message that is not JSON, lacks `op` (or `s`, `t`,
+  `d` on a dispatch), carries an unknown opcode, is binary, or a typed event
+  missing a field Discord always sends ends the gateway with a
+  `DiscordError`. `MESSAGE_UPDATE` requires only `id` and `channel_id`,
+  since Discord documents no guaranteed fields for it.
+- **Reconnect policy** follows Discord's table: resume after a drop, op 7,
+  op 9 `true` and the close codes that allow it; identify again after op 9
+  `false` (waiting 1 to 5 base delays), 4007 and 4009; stop on 4004 and
+  4010-4014. The deck closes with 4000 to keep the session and 1000 when it
+  gives up or is closed. `maxRetries` bounds reconnects in a row: Discord
+  resets a token that identifies 1000 times in a day.
+- **URLs are checked like the REST base.** The gateway URL and READY's
+  `resume_gateway_url` must be `wss://` (`ws://` only to loopback), since
+  the token goes there. `GET /gateway/bot` reporting no session starts left
+  is refused before connecting.
+- **The driver task is discarded,** so a program that ends without
+  `closeGateway` is not held open by it; its error still reaches
+  `nextEvent` through `task.wait`.
+
 ## Errors
 
 `DiscordError` (kind `"discord"`) is the one struct for every error of that
@@ -112,6 +156,11 @@ kind:
 - an answer outside 2xx from a bot call carries the HTTP `status`,
   Discord's JSON `code` and `message`, and for a 429 `retryAfterMs` (from
   `retry_after`, else `Retry-After`), `global` and the route's `bucket`.
+
+- a gateway failure has `status` and `code` 0 and in `closeCode` the close
+  code Discord ended the connection with (4004, 4010-4014, or any after
+  reconnects ran out), or 0 for a malformed message. A field of its own, so
+  `code` always means Discord's JSON error code.
 
 The webhook sends return Discord's answer instead (see above). Transport
 failures come from `http` with their own kind (malformed framing too, since
@@ -140,6 +189,11 @@ removed from their messages.
   to check, so the endpoint holds no secret.
 - Response size, deadlines and redirects are `http`'s defaults; the deck adds
   no caps of its own and no retries.
+- **Gateway caps:** 1000 queued events (at most 100000), 16 MiB per message
+  (at most the `websocket` module's 64 MiB), 4096 bytes per sent payload
+  (Discord's limit), 30 s for Hello, 5 reconnects in a row, delays doubling
+  up to a minute. A reached cap is kind `"limit"`; the generic kinds from
+  `websocket` and `net` pass through unchanged.
 
 ## Testing and validation
 
@@ -153,6 +207,18 @@ interactions tests sign requests with a key pair made at test time and check
 PING, command and button dispatch, subcommand options, the 401 for a bad,
 missing or stale signature, the 400 for a signed but malformed body, and
 `serveInteraction` in a `web` app.
+
+The gateway tests run against a fake gateway in the overlay: a `net`
+listener that answers the WebSocket handshake and plays a script of steps
+(send Hello, a dispatch, a close code; report the next payload with a given
+op; answer heartbeats or not) while reporting what the client sent. They
+cover the Identify and Resume payloads, the heartbeat with its sequence
+number and ACK, the missed ACK, op 1, 7 and 9, the fatal and the
+session-ending close codes, the retry bound, the queue cap, the payload cap,
+malformed messages, `nextEventTimeout`, and `GET /gateway/bot` through the
+`httpd` fake. Each typed event is decoded directly from a fixture. The
+tests wait on the fake's reports, never on time; heartbeat ordering is
+pinned by waiting for a heartbeat carrying a given sequence number.
 
 The tests never reach Discord. `examples/send.j` prints the payload it would
 send and posts it when `DISCORD_WEBHOOK_URL` is set; `examples/bot.j` serves
@@ -176,5 +242,10 @@ are set. Without them both do nothing, so CI runs them offline.
   binary; building and rendering messages also work on `jennifer-tiny`.
 - `crypto.verify("ed25519", ...)` for the interaction signature, `web` for
   `serveInteraction`, `regex` for the input checks.
-- The tests use `httpd` and `task` for the loopback server; they pass on
-  0.27.0 and 0.28.0.
+- The gateway uses the bundled `websocket` module through `connect` and
+  `receive` only (their signatures are the same from 0.27.0 to 0.30.0), and
+  `channel.recvTimeout`, not `select` / `size`, which 0.27.0 lacks.
+  A `DiscordError` re-raised through `task.wait` is rebuilt from its fields,
+  since interpreters before `14fad43` lose a thrown struct's identity there.
+- The tests use `httpd`, `net` and `task` for the loopback servers; they
+  pass on 0.27.0, 0.28.0, 0.29.0 and 0.30.0.

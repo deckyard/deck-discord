@@ -5,6 +5,8 @@
 
 [Introduction](index.md)
 
+- [The gateway](gateway.md)
+
 # Reference
 
 - [Cheatsheet](cheatsheet.md)

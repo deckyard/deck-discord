@@ -48,6 +48,7 @@ kind `"discord"` is a `DiscordError`; an input the deck refuses is one with
 | `message as string` | `discord: ` and Discord's message, or what the deck refused |
 | `status as int` | HTTP status, also of an answer that could not be read; 0 only when nothing was sent |
 | `code as int` | Discord's JSON error code (50013 missing permissions, ...); 0 if none |
+| `closeCode as int` | the WebSocket close code that ended a gateway connection (4004, ...); 0 for every other error |
 | `retryAfterMs as int` | under a rate limit, the wait in milliseconds; 0 otherwise |
 | `global as bool` | the rate limit is the global one |
 | `bucket as string` | `X-RateLimit-Bucket` of the route, `""` if not sent |
@@ -210,3 +211,136 @@ kind `"discord"` is a `DiscordError`; an input the deck refuses is one with
 | `INTERACTION_COMPONENT` | `3` |
 | `INTERACTION_AUTOCOMPLETE` | `4` |
 | `INTERACTION_MODAL` | `5` |
+
+## Gateway
+
+The live connection for bots that read messages, reactions and members
+([the gateway](gateway.md)). Needs the default `jennifer` binary.
+
+| Function | Returns | Does |
+|---|---|---|
+| `discord.gateway(c, intents)` | `Gateway` | `GET /gateway/bot`, then connects and identifies on a task of its own |
+| `discord.gatewayWith(c, o)` | `Gateway` | the same with `GatewayOptions` |
+| `discord.gatewayOptions(intents)` | `GatewayOptions` | the defaults for these intents |
+| `discord.nextEvent(g)` | `Event` | the next event; throws the gateway's failure once the queue is empty |
+| `discord.nextEventTimeout(g, timeoutMs)` | `Event` | at most `timeoutMs` (0 polls); kind `"timeout"`, nothing taken |
+| `discord.closeGateway(g)` | | close code 1000 (the session ends); a second call does nothing |
+
+Queue full (`queueSize` events unread, one more arrives): the gateway closes
+with 1000 and `nextEvent` throws kind `"limit"` after the queued events.
+Close codes 4004 and 4010-4014 throw a `DiscordError` whose `closeCode` is the
+close code; other drops resume (4007 and 4009 identify again), at most
+`maxRetries` times in a row.
+
+### `GatewayOptions`
+
+| Field | Meaning |
+|---|---|
+| `intents as int` | the `INTENT_*` flags ORed together |
+| `url as string` | `""` asks `GET /gateway/bot`; else `wss://` (`ws://` to loopback), no query |
+| `queueSize as int` | events held for `nextEvent`, 1-100000; 0 = 1000 |
+| `maxPayloadBytes as int` | largest gateway message, up to 64 MiB; 0 = 16 MiB |
+| `maxRetries as int` | reconnects in a row without a session; 0 = 5 |
+| `retryDelayMs as int` | base delay between reconnects, up to 60000; 0 = 1000 |
+
+### `Gateway`
+
+| Field | Meaning |
+|---|---|
+| `inbox as channel of list of string` | internal: requests and frames for the connection task |
+| `events as channel of Event` | internal: events handed to `nextEvent` |
+| `driver as task of null` | internal: the task holding the connection |
+
+### `Event`
+
+Read with `match`.
+
+| Variant | Payload |
+|---|---|
+| `Ready` | `sessionId as string`, `user as User`, `guildIds as list of string`, `applicationId as string` |
+| `Resumed` | none |
+| `MessageCreate` | `message as GatewayMessage` |
+| `MessageUpdate` | `message as GatewayMessage` (fields not sent are empty) |
+| `MessageDelete` | `id as string`, `channelId as string`, `guildId as string` |
+| `ReactionAdd` | `reaction as Reaction` |
+| `ReactionRemove` | `reaction as Reaction` |
+| `MemberAdd` | `member as Member` |
+| `MemberUpdate` | `member as Member` |
+| `MemberRemove` | `guildId as string`, `user as User` |
+| `Dispatch` | `name as string`, `seq as int`, `data as string` (any other event, `d` as JSON text) |
+
+### `GatewayMessage`
+
+| Field | Meaning |
+|---|---|
+| `id as string` | message id |
+| `channelId as string` | channel id |
+| `guildId as string` | server, `""` in a DM |
+| `author as User` | the sender |
+| `content as string` | text; `""` without `INTENT_MESSAGE_CONTENT` (except DMs and mentions) |
+| `timestamp as string` | ISO 8601 |
+| `editedTimestamp as string` | ISO 8601, `""` if never edited |
+| `kind as int` | message type (0 default, 19 reply) |
+| `mentionIds as list of string` | mentioned user ids |
+| `raw as string` | the whole `d` object as JSON text |
+
+### `User`
+
+| Field | Meaning |
+|---|---|
+| `id as string` | user id |
+| `username as string` | user name |
+| `globalName as string` | display name, `""` if not set |
+| `bot as bool` | a bot account |
+
+### `Reaction`
+
+| Field | Meaning |
+|---|---|
+| `userId as string` | who reacted |
+| `channelId as string` | channel of the message |
+| `messageId as string` | the message |
+| `guildId as string` | server, `""` in a DM |
+| `messageAuthorId as string` | the message's author (adds only), `""` if not sent |
+| `emojiId as string` | custom emoji id, `""` for Unicode |
+| `emojiName as string` | the emoji or the custom emoji's name, `""` if deleted |
+| `animated as bool` | animated custom emoji |
+| `burst as bool` | a super reaction |
+
+### `Member`
+
+| Field | Meaning |
+|---|---|
+| `guildId as string` | server |
+| `user as User` | the user |
+| `nick as string` | nickname, `""` if none |
+| `roles as list of string` | role ids |
+| `joinedAt as string` | ISO 8601, `""` if not sent |
+| `pending as bool` | membership screening not passed yet |
+
+| Constant | Value |
+|---|---|
+| `INTENT_GUILDS` | `1` |
+| `INTENT_GUILD_MEMBERS` | `2` |
+| `INTENT_GUILD_MODERATION` | `4` |
+| `INTENT_GUILD_EXPRESSIONS` | `8` |
+| `INTENT_GUILD_INTEGRATIONS` | `16` |
+| `INTENT_GUILD_WEBHOOKS` | `32` |
+| `INTENT_GUILD_INVITES` | `64` |
+| `INTENT_GUILD_VOICE_STATES` | `128` |
+| `INTENT_GUILD_PRESENCES` | `256` |
+| `INTENT_GUILD_MESSAGES` | `512` |
+| `INTENT_GUILD_MESSAGE_REACTIONS` | `1024` |
+| `INTENT_GUILD_MESSAGE_TYPING` | `2048` |
+| `INTENT_DIRECT_MESSAGES` | `4096` |
+| `INTENT_DIRECT_MESSAGE_REACTIONS` | `8192` |
+| `INTENT_DIRECT_MESSAGE_TYPING` | `16384` |
+| `INTENT_MESSAGE_CONTENT` | `32768` |
+| `INTENT_GUILD_SCHEDULED_EVENTS` | `65536` |
+| `INTENT_AUTO_MODERATION_CONFIGURATION` | `1048576` |
+| `INTENT_AUTO_MODERATION_EXECUTION` | `2097152` |
+| `INTENT_GUILD_MESSAGE_POLLS` | `16777216` |
+| `INTENT_DIRECT_MESSAGE_POLLS` | `33554432` |
+
+`INTENT_GUILD_MEMBERS`, `INTENT_GUILD_PRESENCES` and `INTENT_MESSAGE_CONTENT`
+are privileged: enable them in the developer portal.

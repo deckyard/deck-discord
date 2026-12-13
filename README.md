@@ -8,7 +8,9 @@ Talks to [Discord™](https://discord.com) from a
 [Jennifer](https://jennifer-lang.dev/) program: posts to a channel through a
 webhook, from plain text to embeds and buttons; answers slash commands and
 button presses through a signature-checked interactions endpoint in a `web`
-app; and sends and edits messages and registers commands with a bot token.
+app; sends and edits messages and registers commands with a bot token; and
+reads messages, reactions and member changes as typed events over the
+gateway, with heartbeat, resume and a bounded event queue.
 Replaces the `discord` module of Jennifer's standard library (shipped since
 0.18.0, deprecated from 0.26.0, removed in 0.28.0) with the same webhook API
 and more; only the import differs.
@@ -41,7 +43,8 @@ io.printf("%d\n", $r.status);   # 204; a deleted webhook is 404, not an error
 
 `examples/send.j` builds a message with an embed, prints its payload and
 posts it when `DISCORD_WEBHOOK_URL` is set; `examples/bot.j` is a dice bot on
-the interactions endpoint.
+the interactions endpoint; `examples/gateway.j` reads messages over the
+gateway and answers `!ping`.
 
 ## Requirements
 

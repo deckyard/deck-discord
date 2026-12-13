@@ -1,13 +1,13 @@
 [package]
 name = "@deckyard/discord"
 version = "0.3.0"
-description = "Post messages to a Discord channel through a webhook"
+description = "Discord webhooks and bot API: slash commands and buttons through the interactions endpoint, and gateway events for messages, reactions and members"
 license = "LGPL-3.0-only"
 authors = ["mplx <mplx@jennifer-lang.dev>"]
 # net - every message is an HTTP POST through the `http` module. The stock
 #       `jennifer-tiny` has no network driver, so sending needs the default binary.
 capabilities = ["net"]
-keywords = ["discord", "notifications", "webhook", "chat"]
+keywords = ["discord", "notifications", "webhook", "chat", "bot", "gateway"]
 
 [package.urls]
 deck = "https://raw.githubusercontent.com/deckyard/deck-discord/main/deck.toml"

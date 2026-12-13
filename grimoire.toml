@@ -2,7 +2,7 @@
 
 [book]
 title = "@deckyard/discord"
-description = "Post messages to a Discord channel through a webhook"
+description = "Discord webhooks and bot API: slash commands and buttons through the interactions endpoint, and gateway events for messages, reactions and members"
 language = "en"
 src = "docs"
 

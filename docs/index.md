@@ -8,7 +8,8 @@ to a channel through a
 [webhook](https://discord.com/developers/docs/resources/webhook), answers
 slash commands and buttons as a bot through an
 [interactions endpoint](https://discord.com/developers/docs/interactions/overview),
-and sends and edits messages with a bot token. The full API is on the
+sends and edits messages with a bot token, and reads messages, reactions and
+member changes over [the gateway](gateway.md). The full API is on the
 [cheatsheet](cheatsheet.md).
 
 ## Conventions
@@ -158,6 +159,19 @@ edit clears the content, embeds or buttons the new message leaves out.
 Names, descriptions, option order and ids are checked before anything is
 sent.
 
+## Reading messages: the gateway
+
+A bot that reacts to messages, reactions or members, rather than to
+commands, connects to the gateway and reads typed events:
+
+```jennifer
+def g as discord.Gateway init discord.gateway($bot, discord.INTENT_GUILD_MESSAGES);
+def ev as discord.Event init discord.nextEvent($g);
+```
+
+Heartbeat, resume after a drop and the bounded event queue are described in
+[the gateway](gateway.md).
+
 ## Errors
 
 The webhook sends (`send`, `sendMessage`) return the `http.Response` and do
@@ -169,7 +183,8 @@ limit (`429`) `retryAfterMs`, `global` and the route's `bucket`; an answer
 that arrived but cannot be read keeps its status too. An input the deck
 refuses is a `DiscordError` with `status` 0, which always means nothing was
 sent. A transport failure (no network, refused connection, TLS, a broken
-answer) throws from `http` with its own kind.
+answer) throws from `http` with its own kind. Gateway failures surface from `nextEvent`
+([the gateway](gateway.md#errors)).
 
 Discord limits each route bucket and the bot as a whole. `waitForRetry`
 sleeps the time a 429 asks for and returns true, so a call can be retried:

@@ -21,6 +21,10 @@
  *   `setGlobalCommands` / `setGuildCommands`. Discord's errors throw one
  *   `DiscordError` (status, Discord's code, `retryAfterMs` under a rate
  *   limit); `waitForRetry` waits a 429 out.
+ * - **Gateway:** `gateway(bot, intents)` keeps the live connection (identify,
+ *   heartbeat, resume) on a task of its own; `nextEvent` returns typed
+ *   events (`Event`: messages, reactions, members, any other dispatch as
+ *   JSON text) from a bounded queue; `closeGateway` ends it.
  *
  * Needs the default `jennifer` binary, since `http` uses `net`. Every error
  * of kind `"discord"` is a `DiscordError`; a URL other than `https://` (or
@@ -48,8 +52,12 @@ use math;
 use net;
 use regex;
 use time;
+use channel;
+use task;
+use os;
 import "http.j" as http;
 import "web.j" as web;
+import "websocket.j" as websocket;
 
 /**
  * One embed under construction: the title / description / colour card plus the
@@ -107,12 +115,15 @@ export def struct Button {
 
 /**
  * Every error of kind `"discord"`: a refused input (nothing sent; the
- * numeric fields are 0) or an API error answered by Discord.
+ * numeric fields are 0), an API error answered by Discord, or a gateway
+ * failure (`status` 0, `code` the close code or 0 for a malformed message).
  * @field kind {string} always "discord"
  * @field message {string} "discord: " and what went wrong (Discord's own message for an API error)
  * @field status {int} the HTTP status of Discord's answer; 0 for a local check
  * @field code {int} Discord's JSON error code (10003 unknown channel, 50013 missing permissions,
  *        ...); 0 if none
+ * @field closeCode {int} the WebSocket close code that ended a gateway connection (4004,
+ *        ...); 0 for every other error
  * @field retryAfterMs {int} under a rate limit (429), how long to wait, in milliseconds; 0
  *        otherwise
  * @field global {bool} whether that rate limit is the global one rather than a route's
@@ -123,6 +134,7 @@ export def struct DiscordError {
     message as string,
     status as int,
     code as int,
+    closeCode as int,
     retryAfterMs as int,
     global as bool,
     bucket as string
@@ -135,6 +147,7 @@ func fail(msg as string) {
         message: "discord: " + $msg,
         status: 0,
         code: 0,
+        closeCode: 0,
         retryAfterMs: 0,
         global: false,
         bucket: ""
@@ -1164,6 +1177,7 @@ func failStatus(msg as string, status as int) {
         message: "discord: " + $msg,
         status: $status,
         code: 0,
+        closeCode: 0,
         retryAfterMs: 0,
         global: false,
         bucket: ""
@@ -1178,6 +1192,7 @@ func apiError(resp as http.Response) {
         message: "discord: HTTP {$resp.status}",
         status: $resp.status,
         code: 0,
+        closeCode: 0,
         retryAfterMs: 0,
         global: false,
         bucket: http.header($resp, "X-RateLimit-Bucket")
@@ -1714,4 +1729,1215 @@ func optString(node as json.Value, ptr as string) {
         return json.asString($node, $ptr);
     }
     return "";
+}
+
+# --- gateway (exported) -------------------------------------------------------
+
+/**
+ * Gateway intents (`GatewayOptions.intents`): OR together the event groups
+ * the bot needs. `INTENT_GUILD_MEMBERS`, `INTENT_GUILD_PRESENCES` and
+ * `INTENT_MESSAGE_CONTENT` are privileged: switch them on in the developer
+ * portal first, or Discord closes the connection with 4014.
+ * `INTENT_MESSAGE_CONTENT` brings no events; it fills `content` in the
+ * messages the other intents deliver.
+ */
+export def const INTENT_GUILDS as int init 1;
+export def const INTENT_GUILD_MEMBERS as int init 2;
+export def const INTENT_GUILD_MODERATION as int init 4;
+export def const INTENT_GUILD_EXPRESSIONS as int init 8;
+export def const INTENT_GUILD_INTEGRATIONS as int init 16;
+export def const INTENT_GUILD_WEBHOOKS as int init 32;
+export def const INTENT_GUILD_INVITES as int init 64;
+export def const INTENT_GUILD_VOICE_STATES as int init 128;
+export def const INTENT_GUILD_PRESENCES as int init 256;
+export def const INTENT_GUILD_MESSAGES as int init 512;
+export def const INTENT_GUILD_MESSAGE_REACTIONS as int init 1024;
+export def const INTENT_GUILD_MESSAGE_TYPING as int init 2048;
+export def const INTENT_DIRECT_MESSAGES as int init 4096;
+export def const INTENT_DIRECT_MESSAGE_REACTIONS as int init 8192;
+export def const INTENT_DIRECT_MESSAGE_TYPING as int init 16384;
+export def const INTENT_MESSAGE_CONTENT as int init 32768;
+export def const INTENT_GUILD_SCHEDULED_EVENTS as int init 65536;
+export def const INTENT_AUTO_MODERATION_CONFIGURATION as int init 1048576;
+export def const INTENT_AUTO_MODERATION_EXECUTION as int init 2097152;
+export def const INTENT_GUILD_MESSAGE_POLLS as int init 16777216;
+export def const INTENT_DIRECT_MESSAGE_POLLS as int init 33554432;
+
+# Every intent bit above; any other bit is refused before connecting.
+def const KNOWN_INTENTS as int init 53608447;
+
+# The gateway protocol version and encoding, appended to every gateway URL.
+def const GATEWAY_QUERY as string init "?v=10&encoding=json";
+
+# Discord closes the connection on a sent payload over 4096 bytes.
+def const MAX_GATEWAY_SEND as int init 4096;
+
+def const DEFAULT_QUEUE_SIZE as int init 1000;
+def const MAX_QUEUE_SIZE as int init 100000;
+def const DEFAULT_MAX_PAYLOAD as int init 16777216;
+# The websocket module refuses a message over 64 MiB itself.
+def const MAX_PAYLOAD as int init 67108864;
+def const DEFAULT_MAX_RETRIES as int init 5;
+def const DEFAULT_RETRY_DELAY_MS as int init 1000;
+def const MAX_RETRY_DELAY_MS as int init 60000;
+
+# How long a new connection may take to send Hello.
+def const HELLO_TIMEOUT_MS as int init 30000;
+
+# Frames the reader task has not handed to the driver yet.
+def const INBOX_CAPACITY as int init 256;
+
+# Close codes after which Discord says not to reconnect.
+def const FATAL_CLOSE_CODES as list of int init [4004, 4010, 4011, 4012, 4013, 4014];
+
+# Close codes that end the session: reconnect with a new Identify.
+def const NEW_SESSION_CLOSE_CODES as list of int init [4007, 4009];
+
+# The close code sent on a connection the deck drops to resume: anything but
+# 1000 and 1001 keeps the session.
+def const RESUME_CLOSE_CODE as int init 4000;
+
+/**
+ * How `gatewayWith` connects. Start from `gatewayOptions(intents)`; 0 in a
+ * numeric field means its default.
+ * @field intents {int} the `INTENT_*` flags ORed together
+ * @field url {string} "" to ask Discord (`GET /gateway/bot`), or the wss:// URL to use (ws:// only
+ *        to a loopback host), without a query
+ * @field queueSize {int} events held for `nextEvent`, 1-100000 (0 = 1000)
+ * @field maxPayloadBytes {int} the largest gateway message accepted, up to 67108864 (0 = 16 MiB)
+ * @field maxRetries {int} reconnects in a row without a new or resumed session before the gateway
+ *        fails (0 = 5)
+ * @field retryDelayMs {int} the base delay between reconnects in milliseconds (0 = 1000)
+ */
+export def struct GatewayOptions {
+    intents as int,
+    url as string,
+    queueSize as int,
+    maxPayloadBytes as int,
+    maxRetries as int,
+    retryDelayMs as int
+};
+
+/**
+ * A Discord user as the gateway sends it.
+ * @field id {string} the user id
+ * @field username {string} the user name
+ * @field globalName {string} the display name, "" if not set
+ * @field bot {bool} whether the user is a bot
+ */
+export def struct User {
+    id as string,
+    username as string,
+    globalName as string,
+    bot as bool
+};
+
+/**
+ * A message from `MESSAGE_CREATE` or `MESSAGE_UPDATE`. An update may leave
+ * fields out; those are empty.
+ * @field id {string} the message id
+ * @field channelId {string} the channel it is in
+ * @field guildId {string} the server, "" in a direct message
+ * @field author {User} who sent it (a webhook's name for a webhook message)
+ * @field content {string} its text; "" without `INTENT_MESSAGE_CONTENT` unless the bot is
+ *        mentioned or it is a direct message
+ * @field timestamp {string} when it was sent (ISO 8601)
+ * @field editedTimestamp {string} when it was last edited, "" if never
+ * @field kind {int} Discord's message type (0 default, 19 reply, ...)
+ * @field mentionIds {list of string} the ids of the users it mentions
+ * @field raw {string} the event's whole `d` object as JSON text, for fields not decoded here
+ */
+export def struct GatewayMessage {
+    id as string,
+    channelId as string,
+    guildId as string,
+    author as User,
+    content as string,
+    timestamp as string,
+    editedTimestamp as string,
+    kind as int,
+    mentionIds as list of string,
+    raw as string
+};
+
+/**
+ * A reaction added to or removed from a message.
+ * @field userId {string} who reacted
+ * @field channelId {string} the channel of the message
+ * @field messageId {string} the message
+ * @field guildId {string} the server, "" in a direct message
+ * @field messageAuthorId {string} the message's author (adds only), "" if not sent
+ * @field emojiId {string} a custom emoji's id, "" for a Unicode emoji
+ * @field emojiName {string} the emoji (the character, or a custom emoji's name; "" if deleted)
+ * @field animated {bool} whether the custom emoji is animated
+ * @field burst {bool} whether it is a super reaction
+ */
+export def struct Reaction {
+    userId as string,
+    channelId as string,
+    messageId as string,
+    guildId as string,
+    messageAuthorId as string,
+    emojiId as string,
+    emojiName as string,
+    animated as bool,
+    burst as bool
+};
+
+/**
+ * A server member from `GUILD_MEMBER_ADD` or `GUILD_MEMBER_UPDATE`.
+ * @field guildId {string} the server
+ * @field user {User} the user
+ * @field nick {string} the nickname in that server, "" if none
+ * @field roles {list of string} the role ids
+ * @field joinedAt {string} when they joined (ISO 8601), "" if not sent
+ * @field pending {bool} whether they have not passed membership screening yet
+ */
+export def struct Member {
+    guildId as string,
+    user as User,
+    nick as string,
+    roles as list of string,
+    joinedAt as string,
+    pending as bool
+};
+
+/**
+ * One gateway event, as `nextEvent` returns it; read it with `match`.
+ * `Ready` starts a session (the bot's user, the ids of its servers) and
+ * `Resumed` continues one after a reconnect, with the events missed in
+ * between replayed before it. `MessageCreate`, `MessageUpdate`,
+ * `MessageDelete`, `ReactionAdd`, `ReactionRemove`, `MemberAdd`,
+ * `MemberUpdate` and `MemberRemove` carry the decoded event. `Dispatch` is
+ * any other event: its name, sequence number and `d` object as JSON text.
+ */
+export def enum Event {
+    Ready{sessionId as string, user as User, guildIds as list of string, applicationId as string},
+    Resumed,
+    MessageCreate{message as GatewayMessage},
+    MessageUpdate{message as GatewayMessage},
+    MessageDelete{id as string, channelId as string, guildId as string},
+    ReactionAdd{reaction as Reaction},
+    ReactionRemove{reaction as Reaction},
+    MemberAdd{member as Member},
+    MemberUpdate{member as Member},
+    MemberRemove{guildId as string, user as User},
+    Dispatch{name as string, seq as int, data as string}
+};
+
+/**
+ * A running gateway connection, from `gateway` or `gatewayWith`. Its fields
+ * are the deck's own plumbing: use `nextEvent`, `nextEventTimeout` and
+ * `closeGateway`.
+ * @field inbox {channel of list of string} requests and received frames for the connection task
+ * @field events {channel of Event} events handed to `nextEvent`
+ * @field driver {task of null} the task that holds the connection
+ */
+export def struct Gateway {
+    inbox as channel of list of string,
+    events as channel of Event,
+    driver as task of null
+};
+
+# One decoded gateway payload.
+def struct GatewayFrame {
+    op as int,
+    seq as int,
+    name as string,
+    node as json.Value
+};
+
+/**
+ * The default `GatewayOptions` for these intents: Discord picks the URL,
+ * 1000 queued events, 16 MiB messages, 5 reconnects, 1 s between them.
+ * @param intents {int} the `INTENT_*` flags ORed together
+ * @return {GatewayOptions} the options
+ */
+export func gatewayOptions(intents as int) {
+    return GatewayOptions{
+        intents: $intents,
+        url: "",
+        queueSize: 0,
+        maxPayloadBytes: 0,
+        maxRetries: 0,
+        retryDelayMs: 0
+    };
+}
+
+/**
+ * Connect a bot to the gateway with the default options: asks Discord for
+ * the URL, then identifies on a task of its own. Read the events with
+ * `nextEvent`; `Ready` comes first.
+ * @param c {Client} the bot
+ * @param intents {int} the `INTENT_*` flags ORed together
+ * @return {Gateway} the running connection
+ * @throws {DiscordError} kind "discord" on a malformed token or intents (nothing sent), an API
+ *         error of `GET /gateway/bot`, or no session starts left today
+ */
+export func gateway(c as Client, intents as int) {
+    return gatewayWith($c, gatewayOptions($intents));
+}
+
+/**
+ * Connect a bot to the gateway. The connection, its heartbeat and its
+ * reconnects run on a task of their own; errors from there surface from
+ * `nextEvent`.
+ * @param c {Client} the bot
+ * @param o {GatewayOptions} the options (`gatewayOptions(intents)` plus changes)
+ * @return {Gateway} the running connection
+ * @throws {DiscordError} kind "discord" on a malformed token, intents, option or URL (nothing
+ *         sent), an API error of `GET /gateway/bot`, or no session starts left today
+ */
+export func gatewayWith(c as Client, o as GatewayOptions) {
+    if (not regex.matches(TOKEN_PATTERN, $c.token)) {
+        fail("the bot token is empty or malformed");
+    }
+    def opts as GatewayOptions init checkGatewayOptions($o);
+    def url as string init $opts.url;
+    if ($url == "") {
+        $url = botGatewayUrl($c);
+    }
+    def target as string init gatewayTarget($url);
+    def inbox as channel of list of string init channel.make(INBOX_CAPACITY);
+    def events as channel of Event init channel.make($opts.queueSize);
+    def token as string init $c.token;
+    def driver as task of null init spawn {
+        runGateway($token, $opts, $target, $inbox, $events);
+    };
+    # The program does not wait for the connection at its end; its error
+    # reaches the caller through nextEvent.
+    task.discard($driver);
+    return Gateway{inbox: $inbox, events: $events, driver: $driver};
+}
+
+/**
+ * The next event, waiting as long as it takes. Events queue up to
+ * `GatewayOptions.queueSize` while nobody reads them; one more ends the
+ * gateway with kind "limit" once the queued ones are read.
+ * @param g {Gateway} the gateway
+ * @return {Event} the event
+ * @throws {DiscordError} kind "discord" for a close code Discord says not to reconnect after
+ *         (`code` is the close code), reconnects run out, or a malformed message
+ * @throws {Error} kind "limit" for a full queue or an oversized message, "closed" after
+ *         `closeGateway`; "net", "timeout", "closed" as the last failed reconnect left them
+ */
+export func nextEvent(g as Gateway) {
+    return takeEvent($g, -1);
+}
+
+/**
+ * The next event, waiting at most `timeoutMs` milliseconds (0 polls). A
+ * timeout takes nothing: the event that comes later is the next one returned.
+ * @param g {Gateway} the gateway
+ * @param timeoutMs {int} the longest wait in milliseconds
+ * @return {Event} the event
+ * @throws {Error} kind "timeout" when none came in time; otherwise as `nextEvent`
+ * @throws {DiscordError} kind "discord" as `nextEvent`, or for a negative `timeoutMs`
+ */
+export func nextEventTimeout(g as Gateway, timeoutMs as int) {
+    if ($timeoutMs < 0) {
+        fail("the timeout must not be negative, got {$timeoutMs}");
+    }
+    return takeEvent($g, $timeoutMs);
+}
+
+/**
+ * Close the connection (close code 1000, which ends the session: the bot
+ * goes offline) and stop its task. Events not read yet are dropped. A second
+ * call, or one after the gateway failed, does nothing.
+ * @param g {Gateway} the gateway
+ */
+export func closeGateway(g as Gateway) {
+    try {
+        channel.send($g.inbox, ["q"]);
+    } catch (e) {
+        if ($e.kind != "closed") {
+            throw $e;
+        }
+    }
+    try {
+        task.wait($g.driver);
+    } catch (e) {
+        # The gateway's own failure is nextEvent's to report.
+        if ($e.kind == "cancelled") {
+            throw $e;
+        }
+    }
+}
+
+# takeEvent hands out one event: one delivered for an earlier request first,
+# else it asks the connection task for one. A negative timeout waits forever.
+func takeEvent(g as Gateway, timeoutMs as int) {
+    try {
+        try {
+            return channel.recvTimeout($g.events, 0);
+        } catch (e) {
+            if ($e.kind != "timeout") {
+                throw $e;
+            }
+        }
+        channel.send($g.inbox, ["w"]);
+        if ($timeoutMs < 0) {
+            return channel.recv($g.events);
+        }
+        return channel.recvTimeout($g.events, $timeoutMs);
+    } catch (e) {
+        if ($e.kind != "closed") {
+            throw $e;
+        }
+    }
+    # The connection task has ended: its error, or a plain close.
+    try {
+        task.wait($g.driver);
+    } catch (e) {
+        if ($e.kind != "discord") {
+            throw $e;
+        }
+        # Before Jennifer 14fad43 a struct thrown in a task loses its
+        # identity in task.wait; rebuild it so a catch can declare it.
+        throw DiscordError{
+            kind: "discord",
+            message: $e.message,
+            status: $e.status,
+            code: $e.code,
+            closeCode: $e.closeCode,
+            retryAfterMs: $e.retryAfterMs,
+            global: $e.global,
+            bucket: $e.bucket
+        };
+    }
+    throw Error{kind: "closed", message: "discord: the gateway is closed"};
+}
+
+# checkGatewayOptions refuses options Discord or the deck cannot work with and
+# fills in the defaults.
+func checkGatewayOptions(o as GatewayOptions) {
+    if ($o.intents < 0 or ($o.intents & KNOWN_INTENTS) != $o.intents) {
+        fail("the intents {$o.intents} are not a combination of the INTENT_* flags");
+    }
+    if ($o.queueSize < 0 or $o.queueSize > MAX_QUEUE_SIZE) {
+        fail("queueSize must be 0-{MAX_QUEUE_SIZE}, got {$o.queueSize}");
+    }
+    if ($o.maxPayloadBytes < 0 or $o.maxPayloadBytes > MAX_PAYLOAD) {
+        fail("maxPayloadBytes must be 0-{MAX_PAYLOAD}, got {$o.maxPayloadBytes}");
+    }
+    if ($o.maxRetries < 0) {
+        fail("maxRetries must not be negative, got {$o.maxRetries}");
+    }
+    if ($o.retryDelayMs < 0 or $o.retryDelayMs > MAX_RETRY_DELAY_MS) {
+        fail("retryDelayMs must be 0-{MAX_RETRY_DELAY_MS}, got {$o.retryDelayMs}");
+    }
+    if ($o.url != "") {
+        gatewayTarget($o.url);
+    }
+    def out as GatewayOptions init $o;
+    if ($out.queueSize == 0) {
+        $out.queueSize = DEFAULT_QUEUE_SIZE;
+    }
+    if ($out.maxPayloadBytes == 0) {
+        $out.maxPayloadBytes = DEFAULT_MAX_PAYLOAD;
+    }
+    if ($out.maxRetries == 0) {
+        $out.maxRetries = DEFAULT_MAX_RETRIES;
+    }
+    if ($out.retryDelayMs == 0) {
+        $out.retryDelayMs = DEFAULT_RETRY_DELAY_MS;
+    }
+    return $out;
+}
+
+# gatewayTarget checks a gateway URL (wss://, or ws:// to loopback, no query)
+# and adds the version and encoding.
+func gatewayTarget(url as string) {
+    def lower as string init strings.lower($url);
+    def rest as string init "";
+    if (strings.startsWith($lower, "wss://") and len($lower) > 6) {
+        $rest = $url[6..];
+    } elseif (strings.startsWith($lower, "ws://") and isLoopback($url[5..])) {
+        $rest = $url[5..];
+    } else {
+        fail("the gateway URL must start with wss:// (ws:// only to a loopback host)");
+    }
+    if (strings.contains($rest, "?") or strings.contains($rest, "#") or hasControl($rest)) {
+        fail("the gateway URL must have no query, fragment or control characters");
+    }
+    if (not strings.contains($rest, "/")) {
+        return $url + "/" + GATEWAY_QUERY;
+    }
+    return $url + GATEWAY_QUERY;
+}
+
+# botGatewayUrl asks Discord where to connect, and refuses to start a session
+# when the day's identify budget is spent: going over it resets the token.
+func botGatewayUrl(c as Client) {
+    def a as Answer init apiCall($c, "GET", "/gateway/bot", "", true, "");
+    def url as string init "";
+    def remaining as int init 0;
+    def resetAfter as int init 0;
+    try {
+        $url = json.asString($a.node, "/url");
+        $remaining = json.asInt($a.node, "/session_start_limit/remaining");
+        $resetAfter = json.asInt($a.node, "/session_start_limit/reset_after");
+    } catch (e) {
+        malformedAnswer($e, $a.status);
+    }
+    if ($remaining < 1) {
+        throw DiscordError{
+            kind: "discord",
+            message: "discord: no gateway session starts left; the limit resets in " +
+                "{$resetAfter} ms",
+            status: $a.status,
+            code: 0,
+            closeCode: 0,
+            retryAfterMs: $resetAfter,
+            global: false,
+            bucket: ""
+        };
+    }
+    return $url;
+}
+
+# failGateway throws a DiscordError for something the gateway sent: a
+# malformed message (closeCode 0) or a close code.
+func failGateway(msg as string, closeCode as int) {
+    throw DiscordError{
+        kind: "discord",
+        message: "discord: gateway: " + $msg,
+        status: 0,
+        code: 0,
+        closeCode: $closeCode,
+        retryAfterMs: 0,
+        global: false,
+        bucket: ""
+    };
+}
+
+# nowMs is a monotonic-enough clock for the heartbeat, in milliseconds.
+func nowMs() {
+    return time.milliseconds(time.sub(time.now(), time.PROGRAM_START));
+}
+
+# --- the connection task (private) -------------------------------------------
+#
+# runGateway owns the connection: it is the only writer, holds the session
+# (id, resume URL, last sequence number), times the heartbeat, and keeps the
+# event queue. Everything reaches it through `inbox` as a list of strings:
+#   ["w"]                       nextEvent wants an event
+#   ["q"]                       closeGateway
+#   ["t", gen, text]            a text message from the reader of connection gen
+#   ["c", gen, code, reason]    a close frame
+#   ["b", gen]                  a binary message
+#   ["x", gen]                  the reader ended (its error is in its task)
+# A reader belongs to one connection (gen); what an older one sends is dropped.
+
+# GatewaySession is the connection task's state besides the event queue: the
+# session it resumes (id, resume URL, last sequence number), the reconnect
+# count, and where the current connection is. phase is "idle" (waiting to
+# connect at wakeAt), "hello" (connected, Hello due by wakeAt) or "live"
+# (identified or resuming, the next heartbeat due at wakeAt). gen numbers the
+# connections, so what an older connection's reader sends is dropped.
+def struct GatewaySession {
+    sessionId as string,
+    resumeUrl as string,
+    seq as int,
+    failures as int,
+    gen as int,
+    phase as string,
+    wakeAt as int,
+    interval as int,
+    acked as bool,
+    ws as websocket.Conn,
+    reader as task of null
+};
+
+func runGateway(
+    token as string,
+    o as GatewayOptions,
+    baseUrl as string,
+    inbox as channel of list of string,
+    events as channel of Event) {
+    defer closeInbox($inbox);
+    defer closeEvents($events);
+    # The events not handed out yet are queue[head..]; the taken front is
+    # cut off once it is the larger half, so taking stays O(1) amortised. The
+    # queue stays out of the session, which helpers take and return: before
+    # Jennifer 0.29.0 that hands over a copy.
+    def queue as list of Event init [];
+    def head as int init 0;
+    def wants as int init 0;
+    def s as GatewaySession;
+    $s.seq = -1;
+    $s.phase = "idle";
+    $s.acked = true;
+    while (true) { # lint-disable: L105
+        try {
+            if ($s.phase == "idle" and nowMs() >= $s.wakeAt) {
+                $s = connectGateway($s, $baseUrl, $inbox, $o.maxPayloadBytes);
+            }
+            def msg as list of string init awaitInbox($inbox, $s.wakeAt);
+            if (len($msg) == 0) {
+                $s = gatewayTick($s);
+                continue;
+            }
+            if ($msg[0] == "q") {
+                gatewayQuit($s);
+                return;
+            }
+            if ($msg[0] == "w" and len($queue) > $head) {
+                channel.send($events, $queue[$head]);
+                $head = $head + 1;
+                if ($head * 2 >= len($queue)) {
+                    $queue = $queue[$head..];
+                    $head = 0;
+                }
+                continue;
+            }
+            if ($msg[0] == "w" and $wants < $o.queueSize) {
+                $wants = $wants + 1;
+                continue;
+            }
+            if ($msg[0] == "w") {
+                continue;
+            }
+            if ($s.phase == "idle" or $msg[1] != convert.toString($s.gen)) {
+                continue;
+            }
+            def f as GatewayFrame init gatewayFrameOf($s, $msg);
+            if ($f.op != 0) {
+                $s = gatewayControl($s, $token, $o, $f);
+                continue;
+            }
+            $s = gatewayDispatched($s, $f);
+            def ev as Event init decodeEvent($f.name, $f.seq, $f.node);
+            if ($wants > 0) {
+                channel.send($events, $ev);
+                $wants = $wants - 1;
+            } elseif (len($queue) - $head >= $o.queueSize) {
+                throw Error{
+                    kind: "limit",
+                    message: "discord: gateway: the event queue is full ({$o.queueSize} events)"
+                };
+            } else {
+                $queue[] = $ev;
+            }
+        } catch (e) {
+            def again as bool init lists.contains(RETRY_KINDS, $e.kind);
+            if ($e.kind == "discord") {
+                def d as DiscordError init $e;
+                $again = closeRetryable($d.closeCode);
+                $s = afterClose($s, $d.closeCode);
+            }
+            if ($again) {
+                $s.failures = $s.failures + 1;
+                $again = $s.failures <= $o.maxRetries;
+            }
+            $s = gatewayDown($s, $again, $o.retryDelayMs);
+            if (not $again) {
+                # Hand out what was queued before the failure, then fail.
+                drainEvents($queue[$head..], $wants, $inbox, $events);
+                throw $e;
+            }
+        }
+    }
+}
+
+# gatewayQuit ends the session for closeGateway: close 1000 on an open
+# connection.
+func gatewayQuit(s as GatewaySession) {
+    if ($s.phase != "idle") {
+        dropConnection($s.ws, $s.reader, 1000);
+    }
+}
+
+# afterClose forgets the session when Discord closed with a code that asks
+# for a new one (4007, 4009); the next connection identifies again.
+func afterClose(s as GatewaySession, closeCode as int) {
+    if (lists.contains(NEW_SESSION_CLOSE_CODES, $closeCode)) {
+        $s.sessionId = "";
+        $s.seq = -1;
+    }
+    return $s;
+}
+
+# connectGateway opens connection gen + 1: to the resume URL when there is a
+# session, else to the first URL, with a reader task of its own. The reader
+# blocks in receive with no deadline (the heartbeat notices a dead peer); the
+# session's copy of the connection keeps the write deadline.
+func connectGateway(
+    s as GatewaySession,
+    baseUrl as string,
+    inbox as channel of list of string,
+    cap as int) {
+    $s.gen = $s.gen + 1;
+    def url as string init $baseUrl;
+    if ($s.sessionId != "") {
+        $url = $s.resumeUrl;
+    }
+    $s.ws = websocket.connect($url);
+    def readerConn as websocket.Conn init $s.ws;
+    $readerConn.timeoutMs = 0;
+    def readerGen as string init convert.toString($s.gen);
+    $s.reader = spawn {
+        readGateway($readerConn, $inbox, $readerGen, $cap);
+    };
+    task.discard($s.reader);
+    $s.phase = "hello";
+    $s.acked = true;
+    $s.wakeAt = nowMs() + HELLO_TIMEOUT_MS;
+    return $s;
+}
+
+# awaitInbox waits for the next inbox message until wakeAt; [] when the time
+# came first.
+func awaitInbox(inbox as channel of list of string, wakeAt as int) {
+    def wait as int init $wakeAt - nowMs();
+    if ($wait < 0) {
+        $wait = 0;
+    }
+    try {
+        return channel.recvTimeout($inbox, $wait);
+    } catch (e) {
+        if ($e.kind != "timeout") {
+            throw $e;
+        }
+    }
+    return [];
+}
+
+# gatewayTick is wakeAt passing on a connection: no Hello in time, or the
+# heartbeat due. A heartbeat not acknowledged by the next one is a zombie
+# connection: it is dropped and resumed.
+func gatewayTick(s as GatewaySession) {
+    if ($s.phase == "hello") {
+        throw Error{
+            kind: "timeout",
+            message: "discord: gateway: no Hello within {HELLO_TIMEOUT_MS} ms"
+        };
+    }
+    if ($s.phase == "live") {
+        if (not $s.acked) {
+            throw Error{
+                kind: "timeout",
+                message: "discord: gateway: no heartbeat ACK within {$s.interval} ms"
+            };
+        }
+        sendGateway($s.ws, heartbeatPayload($s.seq));
+        $s.acked = false;
+        $s.wakeAt = nowMs() + $s.interval;
+    }
+    return $s;
+}
+
+# gatewayFrameOf turns a reader's message for the current connection into a
+# frame: a close frame, a binary message or a reader that stopped end the
+# connection (the catch in runGateway decides whether to reconnect).
+func gatewayFrameOf(s as GatewaySession, msg as list of string) {
+    def tag as string init $msg[0];
+    if ($tag == "c") {
+        def code as int init convert.toInt($msg[2]);
+        failGateway("closed with {$code} " + closeMeaning($code) + reasonText($msg[3]), $code);
+    }
+    if ($tag == "b") {
+        failGateway("a binary message (no compression or ETF was asked for)", 0);
+    }
+    if ($tag == "x") {
+        # The reader stopped without a close frame: rethrow its error.
+        task.wait($s.reader);
+        throw Error{kind: "closed", message: "discord: gateway: the connection ended"};
+    }
+    return parseGatewayFrame($msg[2]);
+}
+
+# gatewayDispatched records a dispatch (op 0): its sequence number, and the
+# session READY starts; READY and RESUMED end a run of failures.
+func gatewayDispatched(s as GatewaySession, f as GatewayFrame) {
+    $s.seq = $f.seq;
+    if ($f.name == "READY") {
+        $s.sessionId = readyString($f.node, "/d/session_id");
+        $s.resumeUrl = resumeTarget(readyString($f.node, "/d/resume_gateway_url"));
+        $s.failures = 0;
+    } elseif ($f.name == "RESUMED") {
+        $s.failures = 0;
+    }
+    return $s;
+}
+
+# gatewayControl answers every opcode but a dispatch: Heartbeat (1),
+# Reconnect (7), Invalid Session (9), Hello (10) and Heartbeat ACK (11).
+func gatewayControl(s as GatewaySession, token as string, o as GatewayOptions, f as GatewayFrame) {
+    if ($f.op == 1) {
+        sendGateway($s.ws, heartbeatPayload($s.seq));
+    } elseif ($f.op == 7 or $f.op == 9) {
+        # Both count as a failure until a session is ready again.
+        $s.failures = $s.failures + 1;
+        if ($s.failures > $o.maxRetries) {
+            failGateway("{$s.failures} reconnects without a session", 0);
+        }
+        def resumable as bool init true;
+        if ($f.op == 9) {
+            $resumable = invalidSessionResumable($f.node);
+        }
+        dropConnection($s.ws, $s.reader, RESUME_CLOSE_CODE);
+        $s.phase = "idle";
+        if ($resumable) {
+            $s.wakeAt = nowMs() + retryDelay($s.failures, $s.sessionId != "", $o.retryDelayMs);
+        } else {
+            $s.sessionId = "";
+            $s.seq = -1;
+            # A new Identify after an invalid session waits 1 to 5 base
+            # delays, as Discord's identify limit asks.
+            $s.wakeAt = nowMs() + $o.retryDelayMs +
+                math.floor(math.rand() * 4.0 * convert.toFloat($o.retryDelayMs));
+        }
+    } elseif ($f.op == 10) {
+        if ($s.phase != "hello") {
+            failGateway("a second Hello on one connection", 0);
+        }
+        $s.interval = helloInterval($f.node);
+        $s.phase = "live";
+        $s.acked = true;
+        # The first heartbeat after a random part of the interval, so
+        # reconnecting clients do not beat in step.
+        $s.wakeAt = nowMs() + math.floor(math.rand() * convert.toFloat($s.interval));
+        if ($s.sessionId != "") {
+            sendGateway($s.ws, resumePayload($token, $s.sessionId, $s.seq));
+        } else {
+            sendGateway($s.ws, identifyPayload($token, $o.intents));
+        }
+    } elseif ($f.op == 11) {
+        $s.acked = true;
+    } else {
+        failGateway("unknown opcode {$f.op}", 0);
+    }
+    return $s;
+}
+
+# gatewayDown takes the connection down after a failure: giving up ends the
+# session (1000), a reconnect keeps it (RESUME_CLOSE_CODE) and waits its
+# retry delay.
+func gatewayDown(s as GatewaySession, again as bool, retryDelayMs as int) {
+    if ($s.phase != "idle") {
+        def code as int init 1000;
+        if ($again) {
+            $code = RESUME_CLOSE_CODE;
+        }
+        dropConnection($s.ws, $s.reader, $code);
+        $s.phase = "idle";
+    }
+    if ($again) {
+        $s.wakeAt = nowMs() + retryDelay($s.failures, $s.sessionId != "", $retryDelayMs);
+    }
+    return $s;
+}
+
+# Failure kinds a reconnect may cure: a dropped or stalled connection.
+def const RETRY_KINDS as list of string init ["net", "timeout", "closed", "websocket"];
+
+# closeRetryable reports whether Discord allows a reconnect after a close code.
+func closeRetryable(code as int) {
+    return $code >= 1000 and not lists.contains(FATAL_CLOSE_CODES, $code);
+}
+
+# retryDelay is the wait before reconnect attempt `failures`: none for the
+# first resume, then the base delay doubling up to a minute.
+func retryDelay(failures as int, resumable as bool, base as int) {
+    if ($failures <= 1 and $resumable) {
+        return 0;
+    }
+    def d as int init $base;
+    def n as int init 1;
+    while ($n < $failures and $d < MAX_RETRY_DELAY_MS) {
+        $d = $d * 2;
+        $n = $n + 1;
+    }
+    return math.min($d, MAX_RETRY_DELAY_MS);
+}
+
+# drainEvents delivers the queued events to the nextEvent calls still to come
+# and returns once none is left, or on closeGateway.
+func drainEvents(
+    queue as list of Event,
+    wants as int,
+    inbox as channel of list of string,
+    events as channel of Event) {
+    def at as int init 0;
+    def w as int init $wants;
+    while ($at < len($queue)) {
+        if ($w > 0) {
+            channel.send($events, $queue[$at]);
+            $at = $at + 1;
+            $w = $w - 1;
+        } else {
+            def msg as list of string init channel.recv($inbox);
+            if ($msg[0] == "w") {
+                $w = $w + 1;
+            } elseif ($msg[0] == "q") {
+                return;
+            }
+        }
+    }
+}
+
+# dropConnection sends a close frame with `code` and shuts the socket; the
+# reader then ends on its own.
+func dropConnection(ws as websocket.Conn, reader as task of null, code as int) {
+    try {
+        net.writeBytes($ws.socket, closeFrame($code));
+    } catch (e) { # lint-disable: L103
+        # the peer is gone already
+    }
+    try {
+        net.close($ws.socket);
+    } catch (e) { # lint-disable: L103
+        # closed already
+    }
+    task.cancel($reader);
+}
+
+# closeFrame is a masked client close frame carrying a status code
+# (RFC 6455 5.5.1); the websocket module's close sends none.
+func closeFrame(code as int) {
+    def mask as bytes init crypto.randBytes(4);
+    def payload as bytes;
+    $payload[] = ($code >> 8) & 0xff;
+    $payload[] = $code & 0xff;
+    def head as bytes;
+    $head[] = 0x88;
+    $head[] = 0x82;
+    return binary.join([$head, $mask, binary.bitXor($payload, $mask)]);
+}
+
+func closeInbox(ch as channel of list of string) {
+    try {
+        channel.close($ch);
+    } catch (e) { # lint-disable: L103
+        # closed already
+    }
+}
+
+func closeEvents(ch as channel of Event) {
+    try {
+        channel.close($ch);
+    } catch (e) { # lint-disable: L103
+        # closed already
+    }
+}
+
+# readGateway is the reader task of one connection: it hands every message
+# to the driver, stops at a close frame or a binary message, and on any error
+# ends with it (the driver collects it with task.wait).
+func readGateway(
+    ws as websocket.Conn,
+    inbox as channel of list of string,
+    gen as string,
+    maxBytes as int) {
+    defer postReaderEnd($inbox, $gen);
+    while (true) { # lint-disable: L105
+        def m as websocket.Message init websocket.receive($ws);
+        if (len($m.data) > $maxBytes) {
+            throw Error{
+                kind: "limit",
+                message: "discord: gateway: a message of {len($m.data)} bytes is over the " +
+                    "{$maxBytes}-byte limit"
+            };
+        }
+        if ($m.kind == "text") {
+            channel.send($inbox, ["t", $gen, $m.text]);
+        } elseif ($m.kind == "close") {
+            def code as int init 1005;
+            def reason as string init "";
+            if (len($m.data) >= 2) {
+                $code = binary.readUint("be", $m.data, 0, 2);
+                try {
+                    $reason = encoding.decode("utf-8", $m.data[2..]);
+                } catch (e) { # lint-disable: L103
+                    # an undecodable reason is left out
+                }
+            }
+            channel.send($inbox, ["c", $gen, convert.toString($code), $reason]);
+            return;
+        } elseif ($m.kind == "binary") {
+            channel.send($inbox, ["b", $gen]);
+            return;
+        }
+    }
+}
+
+func postReaderEnd(inbox as channel of list of string, gen as string) {
+    try {
+        channel.send($inbox, ["x", $gen]);
+    } catch (e) { # lint-disable: L103
+        # the driver has ended
+    }
+}
+
+# sendGateway sends one payload, refusing what Discord would close the
+# connection for.
+func sendGateway(ws as websocket.Conn, payload as string) {
+    def n as int init encoding.lenBytes($payload);
+    if ($n > MAX_GATEWAY_SEND) {
+        fail("a gateway payload is at most {MAX_GATEWAY_SEND} bytes, got {$n}");
+    }
+    websocket.send($ws, $payload);
+}
+
+func heartbeatPayload(seq as int) {
+    if ($seq < 0) {
+        return '{"op":1,"d":null}';
+    }
+    return "\{\"op\":1,\"d\":{$seq}\}";
+}
+
+func identifyPayload(token as string, intents as int) {
+    return "\{\"op\":2,\"d\":\{\"token\":" + json.encode($token) + ",\"intents\":{$intents}," +
+        "\"properties\":\{\"os\":" + json.encode(os.PLATFORM) +
+        ",\"browser\":\"deckyard-discord\",\"device\":\"deckyard-discord\"\}\}\}";
+}
+
+func resumePayload(token as string, sessionId as string, seq as int) {
+    return "\{\"op\":6,\"d\":\{\"token\":" + json.encode($token) + ",\"session_id\":" +
+        json.encode($sessionId) + ",\"seq\":{$seq}\}\}";
+}
+
+# closeMeaning names a gateway close code, as Discord documents it.
+func closeMeaning(code as int) {
+    def names as map of int to string init {
+        4000: "unknown error",
+        4001: "unknown opcode",
+        4002: "decode error",
+        4003: "not authenticated",
+        4004: "authentication failed",
+        4005: "already authenticated",
+        4007: "invalid seq",
+        4008: "rate limited",
+        4009: "session timed out",
+        4010: "invalid shard",
+        4011: "sharding required",
+        4012: "invalid API version",
+        4013: "invalid intents",
+        4014: "disallowed intents"
+    };
+    if (maps.has($names, $code)) {
+        return "(" + $names[$code] + ")";
+    }
+    return "";
+}
+
+func reasonText(reason as string) {
+    if ($reason == "") {
+        return "";
+    }
+    return ": " + $reason;
+}
+
+# parseGatewayFrame decodes one gateway payload and checks its envelope.
+func parseGatewayFrame(text as string) {
+    def node as json.Value;
+    try {
+        $node = json.decode($text);
+    } catch (e) {
+        if ($e.kind == "limit") {
+            throw $e;
+        }
+        failGateway("a message is not JSON", 0);
+    }
+    if (json.typeOf($node, "") != "map" or json.typeOf($node, "/op") != "int") {
+        failGateway("a message has no integer op", 0);
+    }
+    def f as GatewayFrame init GatewayFrame{
+        op: json.asInt($node, "/op"),
+        seq: -1,
+        name: "",
+        node: $node
+    };
+    if ($f.op == 0) {
+        if (json.typeOf($node, "/s") != "int" or json.typeOf($node, "/t") != "string" or
+            not json.has($node, "/d")) {
+            failGateway("a dispatch without an integer s, a string t and d", 0);
+        }
+        $f.seq = json.asInt($node, "/s");
+        $f.name = json.asString($node, "/t");
+        if ($f.seq < 0) {
+            failGateway("a dispatch with a negative sequence number", 0);
+        }
+    }
+    return $f;
+}
+
+func helloInterval(node as json.Value) {
+    if (json.typeOf($node, "/d/heartbeat_interval") != "int") {
+        failGateway("a Hello without an integer heartbeat_interval", 0);
+    }
+    def ms as int init json.asInt($node, "/d/heartbeat_interval");
+    if ($ms < 1 or $ms > 3600000) {
+        failGateway("a Hello with a heartbeat_interval of {$ms} ms", 0);
+    }
+    return $ms;
+}
+
+func invalidSessionResumable(node as json.Value) {
+    if (json.typeOf($node, "/d") != "bool") {
+        failGateway("an Invalid Session whose d is not a boolean", 0);
+    }
+    return json.asBool($node, "/d");
+}
+
+func readyString(node as json.Value, ptr as string) {
+    if (json.typeOf($node, $ptr) != "string" or json.asString($node, $ptr) == "") {
+        failGateway("a READY without " + $ptr[3..], 0);
+    }
+    return json.asString($node, $ptr);
+}
+
+# resumeTarget checks READY's resume_gateway_url like any gateway URL: the
+# token goes there.
+func resumeTarget(url as string) {
+    try {
+        return gatewayTarget($url);
+    } catch (e) {
+        failGateway("READY's resume_gateway_url is not a wss:// URL", 0);
+    }
+}
+
+# --- event decoding (private) ------------------------------------------------
+
+# decodeEvent turns a dispatch into its Event; any other name is a Dispatch.
+func decodeEvent(name as string, seq as int, node as json.Value) {
+    try {
+        if ($name == "READY") {
+            def guildIds as list of string init [];
+            for (def i in 0..json.length($node, "/d/guilds")) {
+                $guildIds[] = json.asString($node, "/d/guilds/{$i}/id");
+            }
+            return Event.Ready{
+                sessionId: json.asString($node, "/d/session_id"),
+                user: decodeUser($node, "/d/user"),
+                guildIds: $guildIds,
+                applicationId: optString($node, "/d/application/id")
+            };
+        }
+        if ($name == "RESUMED") {
+            return Event.Resumed;
+        }
+        if ($name == "MESSAGE_CREATE") {
+            return Event.MessageCreate{message: decodeMessage($node, true)};
+        }
+        if ($name == "MESSAGE_UPDATE") {
+            return Event.MessageUpdate{message: decodeMessage($node, false)};
+        }
+        if ($name == "MESSAGE_DELETE") {
+            return Event.MessageDelete{
+                id: json.asString($node, "/d/id"),
+                channelId: json.asString($node, "/d/channel_id"),
+                guildId: optString($node, "/d/guild_id")
+            };
+        }
+        if ($name == "MESSAGE_REACTION_ADD") {
+            return Event.ReactionAdd{reaction: decodeReaction($node)};
+        }
+        if ($name == "MESSAGE_REACTION_REMOVE") {
+            return Event.ReactionRemove{reaction: decodeReaction($node)};
+        }
+        if ($name == "GUILD_MEMBER_ADD") {
+            return Event.MemberAdd{member: decodeMember($node)};
+        }
+        if ($name == "GUILD_MEMBER_UPDATE") {
+            return Event.MemberUpdate{member: decodeMember($node)};
+        }
+        if ($name == "GUILD_MEMBER_REMOVE") {
+            return Event.MemberRemove{
+                guildId: json.asString($node, "/d/guild_id"),
+                user: decodeUser($node, "/d/user")
+            };
+        }
+        return Event.Dispatch{name: $name, seq: $seq, data: json.encode(json.get($node, "/d"))};
+    } catch (e) {
+        if ($e.kind == "discord" or $e.kind == "limit") {
+            throw $e;
+        }
+        failGateway("malformed {$name}: " + $e.message, 0);
+    }
+}
+
+func decodeUser(node as json.Value, ptr as string) {
+    def u as User;
+    $u.id = json.asString($node, $ptr + "/id");
+    $u.username = json.asString($node, $ptr + "/username");
+    $u.globalName = nullableString($node, $ptr + "/global_name");
+    if (json.has($node, $ptr + "/bot")) {
+        $u.bot = json.asBool($node, $ptr + "/bot");
+    }
+    return $u;
+}
+
+# decodeMessage reads a message; `full` (a create) requires the fields
+# Discord always sends, an update only the id and channel.
+func decodeMessage(node as json.Value, full as bool) {
+    def m as GatewayMessage;
+    $m.id = json.asString($node, "/d/id");
+    $m.channelId = json.asString($node, "/d/channel_id");
+    $m.guildId = optString($node, "/d/guild_id");
+    if ($full or json.has($node, "/d/author")) {
+        $m.author = decodeUser($node, "/d/author");
+    }
+    if ($full or json.has($node, "/d/content")) {
+        $m.content = json.asString($node, "/d/content");
+    }
+    if ($full or json.has($node, "/d/timestamp")) {
+        $m.timestamp = json.asString($node, "/d/timestamp");
+    }
+    $m.editedTimestamp = nullableString($node, "/d/edited_timestamp");
+    if ($full or json.has($node, "/d/type")) {
+        $m.kind = json.asInt($node, "/d/type");
+    }
+    if ($full or json.has($node, "/d/mentions")) {
+        for (def i in 0..json.length($node, "/d/mentions")) {
+            $m.mentionIds[] = json.asString($node, "/d/mentions/{$i}/id");
+        }
+    }
+    $m.raw = json.encode(json.get($node, "/d"));
+    return $m;
+}
+
+func decodeReaction(node as json.Value) {
+    def r as Reaction;
+    $r.userId = json.asString($node, "/d/user_id");
+    $r.channelId = json.asString($node, "/d/channel_id");
+    $r.messageId = json.asString($node, "/d/message_id");
+    $r.guildId = optString($node, "/d/guild_id");
+    $r.messageAuthorId = optString($node, "/d/message_author_id");
+    if (json.typeOf($node, "/d/emoji") != "map") {
+        failGateway("a reaction without an emoji", 0);
+    }
+    $r.emojiId = nullableString($node, "/d/emoji/id");
+    $r.emojiName = nullableString($node, "/d/emoji/name");
+    if (json.has($node, "/d/emoji/animated")) {
+        $r.animated = json.asBool($node, "/d/emoji/animated");
+    }
+    if (json.has($node, "/d/burst")) {
+        $r.burst = json.asBool($node, "/d/burst");
+    }
+    return $r;
+}
+
+func decodeMember(node as json.Value) {
+    def m as Member;
+    $m.guildId = json.asString($node, "/d/guild_id");
+    $m.user = decodeUser($node, "/d/user");
+    $m.nick = nullableString($node, "/d/nick");
+    $m.roles = json.asStrings($node, "/d/roles");
+    $m.joinedAt = nullableString($node, "/d/joined_at");
+    if (json.has($node, "/d/pending")) {
+        $m.pending = json.asBool($node, "/d/pending");
+    }
+    return $m;
+}
+
+# nullableString reads a string that may be absent or null ("" then).
+func nullableString(node as json.Value, ptr as string) {
+    def t as string init json.typeOf($node, $ptr);
+    if ($t == "missing" or $t == "null") {
+        return "";
+    }
+    return json.asString($node, $ptr);
 }
