@@ -211,7 +211,7 @@ rendering messages works on both.
 ## Moving from `@jennifer/discord`
 
 Up to 0.1.0 this deck was `@jennifer/discord`. Change the `[decks]` entry to
-`"@deckyard/discord" = "^0.3.0"` and the imports:
+`"@deckyard/discord" = "^0.4.0"` and the imports:
 
 ```jennifer
 import "@deckyard/discord/" as discord;
@@ -235,7 +235,8 @@ Three things differ from the module: the deck adds `noMentions` and the
 the extra field), `embed` refuses an out-of-range colour, and a webhook URL
 that is not `https://`, which the module would have sent, throws. Since 0.3.0
 `Message` also has `components` (buttons), its errors are `DiscordError`s,
-and the bot functions above are new.
+and the bot functions above are new. Since 0.4.0 `DiscordError` has `closeCode` (a
+`DiscordError{...}` literal needs the extra field), and the gateway is new.
 
 ## Trademarks
 

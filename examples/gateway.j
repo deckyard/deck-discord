@@ -50,7 +50,8 @@ if (len($token) == 0) {
     def bot as discord.Client init discord.bot($token);
     def g as discord.Gateway init discord.gateway(
         $bot,
-        discord.INTENT_GUILDS | discord.INTENT_GUILD_MESSAGES |
+        discord.INTENT_GUILDS |
+            discord.INTENT_GUILD_MESSAGES |
             discord.INTENT_GUILD_MESSAGE_REACTIONS | discord.INTENT_MESSAGE_CONTENT);
     while (true) { # lint-disable: L105
         handle($bot, discord.nextEvent($g));

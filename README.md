@@ -18,7 +18,7 @@ and more; only the import differs.
 This deck is part of [Deckyard](https://github.com/deckyard), community decks for [Jennifer](https://jennifer-lang.dev/).
 
 Up to 0.1.0 this deck was `@jennifer/discord`. To switch, change the `[decks]`
-entry to `"@deckyard/discord" = "^0.3.0"` and the imports to `"@deckyard/discord/"`.
+entry to `"@deckyard/discord" = "^0.4.0"` and the imports to `"@deckyard/discord/"`.
 
 **[Documentation](https://deckyard.github.io/deck-discord/)**
 
