@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.27.0
+# pragma-jennifer-version: >=0.29.0
 
 /**
  * Discord for Jennifer programs, on top of the `http` module: post to a
@@ -29,9 +29,6 @@
  * Needs the default `jennifer` binary, since `http` uses `net`. Every error
  * of kind `"discord"` is a `DiscordError`; a URL other than `https://` (or
  * `http://` to a loopback host) is one, thrown before anything is sent.
- *
- * Replaces the `discord` module of the Jennifer standard library (since 0.18.0,
- * deprecated from 0.26.0, removed in 0.28.0) with the same surface.
  *
  * @module discord
  * @example
@@ -185,9 +182,8 @@ func isLoopback(rest as string) {
 }
 
 # checkWebhook throws unless the URL is https://, or http:// to a loopback host.
-# `http` sends a plain http:// URL to any host in the clear (before Jennifer
-# 0.26.0, a missing or mistyped scheme too), and the URL is the secret. The
-# message leaves the URL out.
+# `http` sends a plain http:// URL to any host in the clear, and the URL is
+# the secret. The message leaves the URL out.
 func checkWebhook(webhookUrl as string) {
     def lower as string init strings.lower($webhookUrl);
     if (strings.startsWith($lower, "https://")) {
@@ -212,7 +208,7 @@ func post(webhookUrl as string, payload as string) {
  * @param content {string} the message content (Discord markdown)
  * @return {http.Response} Discord answers 204 No Content on success
  */
-export func send(webhookUrl as string, content as string) {
+export func send(webhookUrl as string, content as string) as http.Response {
     def payload as map of string to string init {"content": $content};
     return post($webhookUrl, json.encode($payload));
 }
@@ -223,7 +219,7 @@ export func send(webhookUrl as string, content as string) {
  * Start an empty rich message (no content, no embeds, default identity).
  * @return {Message} a fresh message
  */
-export func message() {
+export func message() as Message {
     def m as Message;
     return $m;
 }
@@ -234,7 +230,7 @@ export func message() {
  * @param content {string} the content text
  * @return {Message} a message with the content set
  */
-export func content(m as Message, content as string) {
+export func content(m as Message, content as string) as Message {
     def out as Message init $m;
     $out.content = $content;
     return $out;
@@ -247,7 +243,7 @@ export func content(m as Message, content as string) {
  * @param name {string} the display name to show
  * @return {Message} a message with the username override set
  */
-export func username(m as Message, name as string) {
+export func username(m as Message, name as string) as Message {
     def out as Message init $m;
     $out.username = $name;
     return $out;
@@ -260,7 +256,7 @@ export func username(m as Message, name as string) {
  * @param url {string} the avatar image URL
  * @return {Message} a message with the avatar override set
  */
-export func avatar(m as Message, url as string) {
+export func avatar(m as Message, url as string) as Message {
     def out as Message init $m;
     $out.avatar = $url;
     return $out;
@@ -274,7 +270,7 @@ export func avatar(m as Message, url as string) {
  * @param m {Message} the message
  * @return {Message} a message that pings nobody
  */
-export func noMentions(m as Message) {
+export func noMentions(m as Message) as Message {
     def out as Message init $m;
     $out.allowedMentions = '{"parse":[]}';
     return $out;
@@ -291,7 +287,7 @@ export func noMentions(m as Message) {
  * @param color {int} the left-bar colour as a decimal RGB integer
  * @return {Message} a message with the embed appended
  */
-export func embed(m as Message, title as string, description as string, color as int) {
+export func embed(m as Message, title as string, description as string, color as int) as Message {
     if ($color < 0 or $color > 16777215) {
         fail("embed colour {$color} is outside 0 to 16777215");
     }
@@ -327,7 +323,7 @@ func lastEmbedIndex(m as Message) {
  * @param inline {bool} true to let Discord pack this field beside others
  * @return {Message} a message whose latest embed gained the field
  */
-export func embedField(m as Message, name as string, value as string, inline as bool) {
+export func embedField(m as Message, name as string, value as string, inline as bool) as Message {
     def out as Message init $m;
     def idx as int init lastEmbedIndex($out);
     def e as Embed init $out.embeds[$idx];
@@ -346,7 +342,7 @@ export func embedField(m as Message, name as string, value as string, inline as 
  * @param text {string} the footer text
  * @return {Message} a message whose latest embed gained the footer
  */
-export func embedFooter(m as Message, text as string) {
+export func embedFooter(m as Message, text as string) as Message {
     def out as Message init $m;
     def idx as int init lastEmbedIndex($out);
     def e as Embed init $out.embeds[$idx];
@@ -362,7 +358,7 @@ export func embedFooter(m as Message, text as string) {
  * @param name {string} the author name
  * @return {Message} a message whose latest embed gained the author
  */
-export func embedAuthor(m as Message, name as string) {
+export func embedAuthor(m as Message, name as string) as Message {
     def out as Message init $m;
     def idx as int init lastEmbedIndex($out);
     def e as Embed init $out.embeds[$idx];
@@ -394,7 +390,7 @@ func renderEmbed(e as Embed) {
  * @param m {Message} the message
  * @return {string} the JSON payload Discord expects
  */
-export func render(m as Message) {
+export func render(m as Message) as string {
     def parts as list of string init [];
     if (len($m.username) > 0) {
         $parts[] = "\"username\":" + json.encode($m.username);
@@ -503,7 +499,7 @@ func renderParts(m as Message, head as list of string) {
  * @param m {Message} the message to send
  * @return {http.Response} Discord answers 204 No Content on success
  */
-export func sendMessage(webhookUrl as string, m as Message) {
+export func sendMessage(webhookUrl as string, m as Message) as http.Response {
     def url as string init $webhookUrl;
     if (len($m.components) > 0) {
         # Discord drops a webhook message's components without this flag.
@@ -529,7 +525,7 @@ def const BUTTON_STYLES as list of string init ["primary", "secondary", "success
  * @return {Button} the button
  * @throws {DiscordError} kind "discord" on a label or custom id out of range
  */
-export func button(label as string, customId as string) {
+export func button(label as string, customId as string) as Button {
     return styledButton($label, $customId, "primary");
 }
 
@@ -541,7 +537,7 @@ export func button(label as string, customId as string) {
  * @return {Button} the button
  * @throws {DiscordError} kind "discord" on an unknown style, a label or custom id out of range
  */
-export func styledButton(label as string, customId as string, style as string) {
+export func styledButton(label as string, customId as string, style as string) as Button {
     def at as int init lists.indexOf(BUTTON_STYLES, $style);
     if ($at < 0) {
         fail("unknown button style \"{$style}\" - use one of: " +
@@ -559,7 +555,7 @@ export func styledButton(label as string, customId as string, style as string) {
  * @return {Button} the button
  * @throws {DiscordError} kind "discord" on a label out of range or a URL that is not https://
  */
-export func linkButton(label as string, url as string) {
+export func linkButton(label as string, url as string) as Button {
     def b as Button init Button{label: $label, style: 5, customId: "", url: $url};
     ensureButton($b);
     return $b;
@@ -574,7 +570,7 @@ export func linkButton(label as string, url as string) {
  * @throws {DiscordError} kind "discord" on an empty or overlong row, a sixth row, or a custom id
  *        used twice
  */
-export func buttonRow(m as Message, buttons as list of Button) {
+export func buttonRow(m as Message, buttons as list of Button) as Message {
     def out as Message init $m;
     $out.components[] = $buttons;
     ensureComponents($out.components);
@@ -646,8 +642,9 @@ func renderComponents(rows as list of list of Button) {
 /** The public Discord API base, version 10. */
 export def const DEFAULT_API as string init "https://discord.com/api/v10";
 
-# The deck's version, in the User-Agent Discord asks bots to send.
-def const DECK_VERSION as string init "0.3.0";
+# The deck's version, in the User-Agent Discord asks bots to send. Kept equal
+# to `package.version` in deck.toml by tools/check-extra.sh.
+def const DECK_VERSION as string init "0.4.0";
 
 # Request timeout of the REST calls, in milliseconds.
 def const TIMEOUT_MS as int init 30000;
@@ -724,7 +721,7 @@ def const TOKEN_PATTERN as string init '^[A-Za-z0-9._-]{1,512}$';
  * @return {Client} the bot
  * @throws {DiscordError} kind "discord" on an empty or malformed token
  */
-export func bot(token as string) {
+export func bot(token as string) as Client {
     return botWith($token, DEFAULT_API);
 }
 
@@ -735,7 +732,7 @@ export func bot(token as string) {
  * @return {Client} the bot
  * @throws {DiscordError} kind "discord" on a malformed token or a base that is neither
  */
-export func botWith(token as string, baseUrl as string) {
+export func botWith(token as string, baseUrl as string) as Client {
     if (not regex.matches(TOKEN_PATTERN, $token)) {
         fail("the bot token is empty or malformed");
     }
@@ -754,7 +751,7 @@ export func botWith(token as string, baseUrl as string) {
  * @return {SlashCommand} the command
  * @throws {DiscordError} kind "discord" on a malformed name or description
  */
-export func slashCommand(name as string, description as string) {
+export func slashCommand(name as string, description as string) as SlashCommand {
     def none as list of CommandOption init [];
     def cmd as SlashCommand init SlashCommand{
         name: $name,
@@ -781,7 +778,7 @@ export func withOption(
     name as string,
     description as string,
     kind as string,
-    required as bool) {
+    required as bool) as SlashCommand {
     def out as SlashCommand init $cmd;
     $out.options[] = CommandOption{
         name: $name,
@@ -806,7 +803,7 @@ export func withOption(
 export func setGlobalCommands(
     c as Client,
     applicationId as string,
-    commands as list of SlashCommand) {
+    commands as list of SlashCommand) as int {
     ensureId($applicationId, "application");
     return putCommands($c, "/applications/" + $applicationId + "/commands", $commands);
 }
@@ -826,7 +823,7 @@ export func setGuildCommands(
     c as Client,
     applicationId as string,
     guildId as string,
-    commands as list of SlashCommand) {
+    commands as list of SlashCommand) as int {
     ensureId($applicationId, "application");
     ensureId($guildId, "guild");
     return putCommands(
@@ -844,7 +841,7 @@ export func setGuildCommands(
  * @throws {DiscordError} kind "discord" on a malformed id or message (nothing sent), or an API
  *        error
  */
-export func createMessage(c as Client, channelId as string, m as Message) {
+export func createMessage(c as Client, channelId as string, m as Message) as SentMessage {
     ensureId($channelId, "channel");
     def body as string init renderBot($m);
     return sentMessage(apiCall(
@@ -866,7 +863,11 @@ export func createMessage(c as Client, channelId as string, m as Message) {
  * @throws {DiscordError} kind "discord" on a malformed id or message (nothing sent), or an API
  *        error
  */
-export func editMessage(c as Client, channelId as string, messageId as string, m as Message) {
+export func editMessage(
+    c as Client,
+    channelId as string,
+    messageId as string,
+    m as Message) as SentMessage {
     ensureId($channelId, "channel");
     ensureId($messageId, "message");
     def body as string init renderEdit($m);
@@ -895,7 +896,7 @@ export func followUp(
     c as Client,
     applicationId as string,
     interactionToken as string,
-    m as Message) {
+    m as Message) as SentMessage {
     ensureId($applicationId, "application");
     ensureInteractionToken($interactionToken);
     def body as string init renderBot($m);
@@ -923,7 +924,7 @@ export func editReply(
     c as Client,
     applicationId as string,
     interactionToken as string,
-    m as Message) {
+    m as Message) as SentMessage {
     ensureId($applicationId, "application");
     ensureInteractionToken($interactionToken);
     def body as string init renderEdit($m);
@@ -945,7 +946,7 @@ export func editReply(
  * @return {bool} true after waiting, false when the caller should not retry
  * @throws {DiscordError} kind "discord" on a negative `maxWaitMs`
  */
-export func waitForRetry(e as DiscordError, maxWaitMs as int) {
+export func waitForRetry(e as DiscordError, maxWaitMs as int) as bool {
     if ($maxWaitMs < 0) {
         fail("the longest wait must not be negative, got {$maxWaitMs}");
     }
@@ -1317,7 +1318,7 @@ export def struct HttpAnswer {
  * @return {Interactions} an endpoint without handlers
  * @throws {DiscordError} kind "discord" on a key that is not 64 hex digits
  */
-export func interactions(publicKeyHex as string) {
+export func interactions(publicKeyHex as string) as Interactions {
     if (not regex.matches('^[0-9a-fA-F]{64}$', $publicKeyHex)) {
         fail("the application public key must be 64 hex digits");
     }
@@ -1337,7 +1338,7 @@ export func interactions(publicKeyHex as string) {
  * @return {Interactions} the endpoint with the handler
  * @throws {DiscordError} kind "discord" on a malformed name or a name handled twice
  */
-export func onCommand(ix as Interactions, name as string, handler as func) {
+export func onCommand(ix as Interactions, name as string, handler as func) as Interactions {
     # Slash command names are lower case; user and message (context-menu)
     # commands may have capitals and spaces: 1-32 characters either way.
     def n as int init len(strings.chars($name));
@@ -1362,7 +1363,7 @@ export func onCommand(ix as Interactions, name as string, handler as func) {
  * @return {Interactions} the endpoint with the handler
  * @throws {DiscordError} kind "discord" on an empty prefix or one handled twice
  */
-export func onComponent(ix as Interactions, prefix as string, handler as func) {
+export func onComponent(ix as Interactions, prefix as string, handler as func) as Interactions {
     if ($prefix == "" or len(strings.chars($prefix)) > 100) {
         fail("a component prefix is 1-100 characters");
     }
@@ -1385,7 +1386,7 @@ export func onComponent(ix as Interactions, prefix as string, handler as func) {
  *       discord.serveInteraction($endpoint, $ctx);
  *   }
  */
-export func serveInteraction(ix as Interactions, ctx as web.Context) {
+export func serveInteraction(ix as Interactions, ctx as web.Context) as null {
     def a as HttpAnswer init handleInteraction(
         $ix,
         web.header($ctx, "X-Signature-Ed25519"),
@@ -1414,7 +1415,7 @@ export func handleInteraction(
     signatureHex as string,
     timestamp as string,
     body as bytes,
-    nowSec as int) {
+    nowSec as int) as HttpAnswer {
     if (len($ix.publicKey) != 32) {
         fail("the endpoint has no public key; build it with interactions(publicKeyHex)");
     }
@@ -1455,7 +1456,7 @@ export func verifyInteraction(
     signatureHex as string,
     timestamp as string,
     body as bytes,
-    nowSec as int) {
+    nowSec as int) as bool {
     if (len($publicKey) != 32 or not regex.matches('^[0-9a-fA-F]{128}$', $signatureHex)) {
         return false;
     }
@@ -1481,7 +1482,7 @@ export func verifyInteraction(
  * @return {Interaction} the interaction
  * @throws {DiscordError} kind "discord" on a body that is not an interaction
  */
-export func parseInteraction(body as string) {
+export func parseInteraction(body as string) as Interaction {
     def node as json.Value;
     try {
         $node = json.decode($body);
@@ -1528,7 +1529,7 @@ export func parseInteraction(body as string) {
  * @return {string} the value
  * @throws {DiscordError} kind "discord" when the option was not given
  */
-export func option(i as Interaction, name as string) {
+export func option(i as Interaction, name as string) as string {
     if (not maps.has($i.options, $name)) {
         fail("/{$i.command} has no option \"{$name}\"");
     }
@@ -1542,7 +1543,7 @@ export func option(i as Interaction, name as string) {
  * @param fallback {string} the value of a missing option
  * @return {string} the value
  */
-export func optionOr(i as Interaction, name as string, fallback as string) {
+export func optionOr(i as Interaction, name as string, fallback as string) as string {
     if (maps.has($i.options, $name)) {
         return $i.options[$name];
     }
@@ -1550,7 +1551,7 @@ export func optionOr(i as Interaction, name as string, fallback as string) {
 }
 
 /** The answer to a PING (Discord checks the endpoint with one). */
-export func pong() {
+export func pong() as InteractionResponse {
     return InteractionResponse{kind: 1, data: ""};
 }
 
@@ -1561,7 +1562,7 @@ export func pong() {
  * @return {InteractionResponse} the response
  * @throws {DiscordError} kind "discord" on an empty or overlong text
  */
-export func reply(text as string) {
+export func reply(text as string) as InteractionResponse {
     return InteractionResponse{kind: 4, data: replyData($text, false)};
 }
 
@@ -1571,7 +1572,7 @@ export func reply(text as string) {
  * @return {InteractionResponse} the response
  * @throws {DiscordError} kind "discord" on an empty or overlong text
  */
-export func replyEphemeral(text as string) {
+export func replyEphemeral(text as string) as InteractionResponse {
     return InteractionResponse{kind: 4, data: replyData($text, true)};
 }
 
@@ -1581,7 +1582,7 @@ export func replyEphemeral(text as string) {
  * @return {InteractionResponse} the response
  * @throws {DiscordError} kind "discord" on a message without content or embeds
  */
-export func replyMessage(m as Message) {
+export func replyMessage(m as Message) as InteractionResponse {
     return InteractionResponse{kind: 4, data: renderBot($m)};
 }
 
@@ -1591,7 +1592,7 @@ export func replyMessage(m as Message) {
  * @param ephemeral {bool} whether only the user sees the answer
  * @return {InteractionResponse} the response
  */
-export func deferReply(ephemeral as bool) {
+export func deferReply(ephemeral as bool) as InteractionResponse {
     if ($ephemeral) {
         return InteractionResponse{kind: 5, data: '{"flags":64}'};
     }
@@ -1604,7 +1605,7 @@ export func deferReply(ephemeral as bool) {
  * @return {InteractionResponse} the response
  * @throws {DiscordError} kind "discord" on a message without content or embeds
  */
-export func updateMessage(m as Message) {
+export func updateMessage(m as Message) as InteractionResponse {
     return InteractionResponse{kind: 7, data: renderEdit($m)};
 }
 
@@ -1612,7 +1613,7 @@ export func updateMessage(m as Message) {
  * Acknowledge a button press and change the message later (`editReply`).
  * @return {InteractionResponse} the response
  */
-export func deferUpdate() {
+export func deferUpdate() as InteractionResponse {
     return InteractionResponse{kind: 6, data: ""};
 }
 
@@ -1621,7 +1622,7 @@ export func deferUpdate() {
  * @param r {InteractionResponse} the response
  * @return {string} the body Discord expects
  */
-export func renderResponse(r as InteractionResponse) {
+export func renderResponse(r as InteractionResponse) as string {
     if ($r.data == "") {
         return "\{\"type\":{$r.kind}\}";
     }
@@ -1953,7 +1954,7 @@ def struct GatewayFrame {
  * @param intents {int} the `INTENT_*` flags ORed together
  * @return {GatewayOptions} the options
  */
-export func gatewayOptions(intents as int) {
+export func gatewayOptions(intents as int) as GatewayOptions {
     return GatewayOptions{
         intents: $intents,
         url: "",
@@ -1974,7 +1975,7 @@ export func gatewayOptions(intents as int) {
  * @throws {DiscordError} kind "discord" on a malformed token or intents (nothing sent), an API
  *         error of `GET /gateway/bot`, or no session starts left today
  */
-export func gateway(c as Client, intents as int) {
+export func gateway(c as Client, intents as int) as Gateway {
     return gatewayWith($c, gatewayOptions($intents));
 }
 
@@ -1988,7 +1989,7 @@ export func gateway(c as Client, intents as int) {
  * @throws {DiscordError} kind "discord" on a malformed token, intents, option or URL (nothing
  *         sent), an API error of `GET /gateway/bot`, or no session starts left today
  */
-export func gatewayWith(c as Client, o as GatewayOptions) {
+export func gatewayWith(c as Client, o as GatewayOptions) as Gateway {
     if (not regex.matches(TOKEN_PATTERN, $c.token)) {
         fail("the bot token is empty or malformed");
     }
@@ -2021,7 +2022,7 @@ export func gatewayWith(c as Client, o as GatewayOptions) {
  * @throws {Error} kind "limit" for a full queue or an oversized message, "closed" after
  *         `closeGateway`; "net", "timeout", "closed" as the last failed reconnect left them
  */
-export func nextEvent(g as Gateway) {
+export func nextEvent(g as Gateway) as Event {
     return takeEvent($g, -1);
 }
 
@@ -2034,7 +2035,7 @@ export func nextEvent(g as Gateway) {
  * @throws {Error} kind "timeout" when none came in time; otherwise as `nextEvent`
  * @throws {DiscordError} kind "discord" as `nextEvent`, or for a negative `timeoutMs`
  */
-export func nextEventTimeout(g as Gateway, timeoutMs as int) {
+export func nextEventTimeout(g as Gateway, timeoutMs as int) as Event {
     if ($timeoutMs < 0) {
         fail("the timeout must not be negative, got {$timeoutMs}");
     }
@@ -2047,7 +2048,7 @@ export func nextEventTimeout(g as Gateway, timeoutMs as int) {
  * call, or one after the gateway failed, does nothing.
  * @param g {Gateway} the gateway
  */
-export func closeGateway(g as Gateway) {
+export func closeGateway(g as Gateway) as null {
     try {
         channel.send($g.inbox, ["q"]);
     } catch (e) {
@@ -2093,8 +2094,6 @@ func takeEvent(g as Gateway, timeoutMs as int) {
         if ($e.kind != "discord") {
             throw $e;
         }
-        # Before Jennifer 14fad43 a struct thrown in a task loses its
-        # identity in task.wait; rebuild it so a catch can declare it.
         throw DiscordError{
             kind: "discord",
             message: $e.message,

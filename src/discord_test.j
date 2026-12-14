@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.27.0
+# pragma-jennifer-version: >=0.29.0
 
 /**
  * White-box tests for discord: jennifer test src/discord_test.j
@@ -256,7 +256,7 @@ func testSendRefusesPlainHttpBeforeSending() {
     testing.assertThrowsArgs("send", ["http://discord.com/api/webhooks/1/x", "x"], "discord");
 }
 
-# --- 0.3.0: bots ---------------------------------------------------------
+# --- bots ----------------------------------------------------------------
 
 def const BOT_TOKEN as string init "MTIz.bot-token_x";
 def const APP as string init "1000000000000000001";
@@ -716,7 +716,7 @@ func testFollowUpAndDirectResponses() {
     testing.assertFalse(verifyInteraction(KEYS.public, signed(PING, $ts), $ts, $body, NOW + 301));
 }
 
-# --- review fixes ---------------------------------------------------------
+# --- limits and edge cases ------------------------------------------------
 
 # A large body is refused before any signature work (status 413).
 func testLargeInteractionRefusedFirst() {
