@@ -11,14 +11,8 @@ button presses through a signature-checked interactions endpoint in a `web`
 app; sends and edits messages and registers commands with a bot token; and
 reads messages, reactions and member changes as typed events over the
 gateway, with heartbeat, resume and a bounded event queue.
-Replaces the `discord` module of Jennifer's standard library (shipped since
-0.18.0, deprecated from 0.26.0, removed in 0.28.0) with the same webhook API
-and more; only the import differs.
 
 This deck is part of [Deckyard](https://github.com/deckyard), community decks for [Jennifer](https://jennifer-lang.dev/).
-
-Up to 0.1.0 this deck was `@jennifer/discord`. To switch, change the `[decks]`
-entry to `"@deckyard/discord" = "^0.4.0"` and the imports to `"@deckyard/discord/"`.
 
 **[Documentation](https://deckyard.github.io/deck-discord/)**
 
@@ -48,7 +42,7 @@ gateway and answers `!ping`.
 
 ## Requirements
 
-Jennifer 0.27.0 or newer and network access to Discord. Sending needs the
+Jennifer 0.29.0 or newer and network access to Discord. Sending needs the
 default `jennifer` binary; the stock `jennifer-tiny` has no network driver.
 
 ## Development

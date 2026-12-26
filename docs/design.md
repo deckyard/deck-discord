@@ -40,13 +40,8 @@ Out of scope:
 
 - **A deck, not a bundled module.** A client for one vendor's service belongs
   in the deck ecosystem, so Discord's API changes never touch the
-  interpreter's release cycle. The deck is one of the bundled modules that
-  `jennifer` moves out (M30.1 in its milestones, formerly M28.32).
-- **Same surface as the module.** The types and functions are those of the
-  standard library's `discord` module, so migrating changes only the import.
-  Three additions differ: `noMentions` with the `Message` field
-  `allowedMentions` behind it, the colour range check in `embed`, and the
-  webhook URL check.
+  interpreter's release cycle. It replaces the bundled `discord` module,
+  removed in 0.28.0.
 - **The response is returned, not judged.** `send` and `sendMessage` return
   the `http.Response`. Discord answers `204` on success; a deleted webhook
   (`404`), a malformed payload (`400`) or rate limiting (`429`) is a response
@@ -72,8 +67,8 @@ Out of scope:
 - **Replies notify nobody by default.** `reply` and `replyEphemeral` send
   `allowed_mentions: {"parse": []}`, since a reply usually echoes a user's
   input; a message that should ping goes through `replyMessage`.
-- **Bot errors are thrown, webhook answers returned.** The webhook sends keep
-  the module's contract (the `http.Response`); the bot calls, new and with
+- **Bot errors are thrown, webhook answers returned.** The webhook sends
+  return the `http.Response`; the bot calls, new and with
   results to return, throw one `DiscordError` for every answer outside 2xx,
   with Discord's code and the rate limit fields.
 - **Edits replace.** `editMessage`, `editReply` and `updateMessage` send an
@@ -101,8 +96,8 @@ Out of scope:
 - **Mentions are opt-out per message.** Discord acts on `@everyone`, `@here`,
   `<@id>` and `<@&role>` wherever the text came from. `noMentions` adds
   `"allowed_mentions": {"parse": []}`; it is a builder step rather than a
-  default so that a message meant to ping someone keeps working as it did in
-  the module. `send` has no such option; untrusted text goes through
+  default so that a message meant to ping someone needs no extra step.
+  `send` has no such option; untrusted text goes through
   `sendMessage`.
 
 ### The gateway
@@ -235,9 +230,9 @@ are set. Without them both do nothing, so CI runs them offline.
 
 ## Dependencies on the interpreter
 
-- The floor is `>=0.27.0`, for the UTF-8 codec of `encoding.decode` and
-  `testing.assertThrowsArgs`. 0.26.0 deprecates the bundled module (M30.1)
-  and its `http` refuses a URL without a valid scheme.
+- The floor is `>=0.29.0`, for declared return types on the exported
+  functions, the UTF-8 codec of `encoding.decode` and
+  `testing.assertThrowsArgs`.
 - `http` needs the `net` capability, so sending needs the default `jennifer`
   binary; building and rendering messages also work on `jennifer-tiny`.
 - `crypto.verify("ed25519", ...)` for the interaction signature, `web` for
@@ -248,4 +243,4 @@ are set. Without them both do nothing, so CI runs them offline.
   A `DiscordError` re-raised through `task.wait` is rebuilt from its fields,
   since interpreters before `14fad43` lose a thrown struct's identity there.
 - The tests use `httpd`, `net` and `task` for the loopback servers; they
-  pass on 0.27.0, 0.28.0, 0.29.0 and 0.30.0.
+  pass on 0.29.0 and 0.30.0.

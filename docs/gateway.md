@@ -4,7 +4,7 @@
 # The gateway
 
 A bot that answers slash commands needs only the
-[interactions endpoint](index.md#a-bot-slash-commands-and-buttons). A bot
+[interactions endpoint](bot.md). A bot
 that reads messages, reactions or member changes needs Discord™'s
 [gateway](https://discord.com/developers/docs/events/gateway): a live
 WebSocket connection over which Discord pushes events. The deck keeps that
