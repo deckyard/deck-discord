@@ -1,6 +1,3 @@
-<!-- SPDX-License-Identifier: LGPL-3.0-only -->
-<!-- SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev> -->
-
 # Slash commands and buttons
 
 A bot that answers commands needs no permanent connection. Discord posts each

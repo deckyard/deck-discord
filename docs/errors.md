@@ -1,11 +1,8 @@
-<!-- SPDX-License-Identifier: LGPL-3.0-only -->
-<!-- SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev> -->
-
 # Errors
 
 The webhook sends (`send`, `sendMessage`) return the `http.Response` and do
 not inspect it: Discord answers `204` on success, a deleted webhook is a
-`404` response. The bot calls throw a `DiscordError` (kind `"discord"`) for
+`404` response, and a body that is not UTF-8 reads as `""`. The bot calls throw a `DiscordError` (kind `"discord"`) for
 every answer outside 2xx, with the HTTP `status`, Discord's JSON error `code`
 (`50013` missing permissions, `10003` unknown channel, ...), and under a rate
 limit (`429`) `retryAfterMs`, `global` and the route's `bucket`; an answer
