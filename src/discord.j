@@ -195,11 +195,30 @@ func checkWebhook(webhookUrl as string) {
     fail("the webhook URL must start with https://");
 }
 
+# textResponse is a byte response with its body as text; a body that is not
+# UTF-8 (a proxy's error page) reads as "", so its status still counts.
+func textResponse(r as http.BytesResponse) {
+    def body as string init "";
+    try {
+        $body = encoding.decode("utf-8", $r.body);
+    } catch (e) {
+        $body = "";
+    }
+    return http.Response{
+        status: $r.status,
+        statusText: $r.statusText,
+        headers: $r.headers,
+        body: $body
+    };
+}
+
 # post sends a JSON payload to a Discord webhook URL.
 func post(webhookUrl as string, payload as string) {
     checkWebhook($webhookUrl);
-    def headers as map of string to string init {};
-    return http.post($webhookUrl, "application/json", $payload, $headers);
+    def headers as map of string to string init {"Content-Type": "application/json"};
+    def o as http.Options;
+    def body as bytes init encoding.encode("utf-8", $payload);
+    return textResponse(http.sendBytes("POST", $webhookUrl, $headers, $body, $o));
 }
 
 /**
@@ -644,7 +663,7 @@ export def const DEFAULT_API as string init "https://discord.com/api/v10";
 
 # The deck's version, in the User-Agent Discord asks bots to send. Kept equal
 # to `package.version` in deck.toml by tools/check-extra.sh.
-def const DECK_VERSION as string init "0.4.0";
+def const DECK_VERSION as string init "0.5.0";
 
 # Request timeout of the REST calls, in milliseconds.
 def const TIMEOUT_MS as int init 30000;
@@ -1123,17 +1142,26 @@ func apiCall(
     }
     def o as http.Options;
     $o.timeoutMs = TIMEOUT_MS;
-    def resp as http.Response;
+    def raw as http.BytesResponse;
     try {
-        $resp = http.send($method, $c.baseUrl + $path, $headers, $body, $o);
+        $raw = http.sendBytes(
+            $method,
+            $c.baseUrl + $path,
+            $headers,
+            encoding.encode("utf-8", $body),
+            $o);
     } catch (e) {
         if ($e.kind == "net") {
             netFailed($e, $secret);
         }
         transportFailed($e, $secret);
     }
+    def resp as http.Response init textResponse($raw);
     if ($resp.status < 200 or $resp.status > 299) {
         apiError($resp);
+    }
+    if ($resp.body == "" and len($raw.body) > 0) {
+        failStatus("answer is not UTF-8 text (HTTP {$resp.status})", $resp.status);
     }
     if ($resp.status == 204 or $resp.body == "") {
         return Answer{status: $resp.status, node: json.map()};
@@ -1210,12 +1238,24 @@ func apiError(resp as http.Response) {
             $e.message = "discord: " + json.asString($node, "/message");
         }
         if (json.typeOf($node, "/code") == "int") {
-            $e.code = json.asInt($node, "/code");
+            def digits as string init json.encode(json.get($node, "/code"));
+            # Discord's codes have 5 or 6 digits; a longer number is none
+            if (regex.matches('^[0-9]{1,9}$', $digits)) {
+                $e.code = convert.toInt($digits);
+            }
         }
         def retry as string init json.typeOf($node, "/retry_after");
         if ($retry == "float" or $retry == "int") {
-            def seconds as float init json.asFloat($node, "/retry_after");
-            $e.retryAfterMs = convert.toInt(math.ceil($seconds * 1000.0));
+            def seconds as float init 1000000000.0;
+            try {
+                $seconds = json.asFloat($node, "/retry_after");
+            } catch (inexact) {
+                # an integer too large for a float: the longest wait
+                $seconds = 1000000000.0;
+            }
+            # a wait of over 1e9 s is cut there, a negative one is none
+            $e.retryAfterMs = convert.toInt(
+                math.ceil(math.min(math.max($seconds, 0.0), 1000000000.0) * 1000.0));
         }
         if (json.typeOf($node, "/global") == "bool") {
             $e.global = json.asBool($node, "/global");
@@ -2374,7 +2414,7 @@ func connectGateway(
     }
     $s.ws = websocket.connect($url);
     def readerConn as websocket.Conn init $s.ws;
-    $readerConn.timeoutMs = 0;
+    $readerConn.timeoutMs = math.MAX_INT; # the gateway reader waits for events: no deadline
     def readerGen as string init convert.toString($s.gen);
     $s.reader = spawn {
         readGateway($readerConn, $inbox, $readerGen, $cap);
@@ -2744,7 +2784,7 @@ func parseGatewayFrame(text as string) {
         failGateway("a message has no integer op", 0);
     }
     def f as GatewayFrame init GatewayFrame{
-        op: json.asInt($node, "/op"),
+        op: gatewayInt($node, "/op"),
         seq: -1,
         name: "",
         node: $node
@@ -2754,7 +2794,7 @@ func parseGatewayFrame(text as string) {
             not json.has($node, "/d")) {
             failGateway("a dispatch without an integer s, a string t and d", 0);
         }
-        $f.seq = json.asInt($node, "/s");
+        $f.seq = gatewayInt($node, "/s");
         $f.name = json.asString($node, "/t");
         if ($f.seq < 0) {
             failGateway("a dispatch with a negative sequence number", 0);
@@ -2763,11 +2803,21 @@ func parseGatewayFrame(text as string) {
     return $f;
 }
 
+# gatewayInt reads an integer whose type was checked; one past 64 bits is a
+# malformed message.
+func gatewayInt(node as json.Value, ptr as string) {
+    try {
+        return json.asInt($node, $ptr);
+    } catch (e) {
+        failGateway("a message whose " + $ptr[1..] + " is past 64 bits", 0);
+    }
+}
+
 func helloInterval(node as json.Value) {
     if (json.typeOf($node, "/d/heartbeat_interval") != "int") {
         failGateway("a Hello without an integer heartbeat_interval", 0);
     }
-    def ms as int init json.asInt($node, "/d/heartbeat_interval");
+    def ms as int init gatewayInt($node, "/d/heartbeat_interval");
     if ($ms < 1 or $ms > 3600000) {
         failGateway("a Hello with a heartbeat_interval of {$ms} ms", 0);
     }

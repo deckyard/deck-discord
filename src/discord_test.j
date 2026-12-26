@@ -90,14 +90,16 @@ func testMultipleEmbeds() {
     def m as Message init embed(embed(message(), "A", "a", 1), "B", "b", 2);
     testing.assertEqual(
         render($m),
-        '{"embeds":[{"title":"A","description":"a","color":1},{"title":"B","description":"b","color":2}]}');
+        '{"embeds":[{"title":"A","description":"a","color":1},{"title":"B","description":"b",' +
+            '"color":2}]}');
 }
 
 func testEmbedField() {
     def m as Message init embedField(embed(message(), "T", "D", 1), "CPU", "80%", true);
     testing.assertEqual(
         render($m),
-        '{"embeds":[{"title":"T","description":"D","color":1,"fields":[{"name":"CPU","value":"80%","inline":true}]}]}');
+        '{"embeds":[{"title":"T","description":"D","color":1,"fields":[{"name":"CPU",' +
+            '"value":"80%","inline":true}]}]}');
 }
 
 func testEmbedFieldMultiple() {
@@ -108,7 +110,8 @@ func testEmbedFieldMultiple() {
         false);
     testing.assertEqual(
         render($m),
-        '{"embeds":[{"title":"T","description":"D","color":1,"fields":[{"name":"a","value":"1","inline":true},{"name":"b","value":"2","inline":false}]}]}');
+        '{"embeds":[{"title":"T","description":"D","color":1,"fields":[{"name":"a","value":"1",' +
+            '"inline":true},{"name":"b","value":"2","inline":false}]}]}');
 }
 
 func testEmbedFooter() {
@@ -132,7 +135,8 @@ func testEmbedFieldFooterAuthorOrder() {
     $m = embedAuthor($m, "auth");
     testing.assertEqual(
         render($m),
-        '{"embeds":[{"title":"T","description":"D","color":1,"fields":[{"name":"k","value":"v","inline":false}],"footer":{"text":"foot"},"author":{"name":"auth"}}]}');
+        '{"embeds":[{"title":"T","description":"D","color":1,"fields":[{"name":"k","value":"v",' +
+            '"inline":false}],"footer":{"text":"foot"},"author":{"name":"auth"}}]}');
 }
 
 func testUsernameAvatar() {
@@ -153,7 +157,8 @@ func testEmbedFieldEscaping() {
     def m as Message init embedField(embed(message(), "T", "D", 0), "a \"q\"", "line\nnl", true);
     testing.assertEqual(
         render($m),
-        '{"embeds":[{"title":"T","description":"D","color":0,"fields":[{"name":"a \"q\"","value":"line\nnl","inline":true}]}]}');
+        '{"embeds":[{"title":"T","description":"D","color":0,"fields":[{"name":"a \"q\"",' +
+            '"value":"line\nnl","inline":true}]}]}');
 }
 
 # fieldNoEmbed drives embedField on a message with no embed, which must throw.
@@ -191,7 +196,8 @@ func testSendMessagePostsTheRenderedPayload() {
     testing.assertEqual($r.status, 204);
     testing.assertEqual(
         $seen.body,
-        '{"content":"heads up","embeds":[{"title":"Deploy","description":"live","color":3066993}]}');
+        '{"content":"heads up","embeds":[{"title":"Deploy","description":"live",' +
+            '"color":3066993}]}');
 }
 
 func testUnknownWebhookIsAResponse() {
@@ -299,7 +305,8 @@ func localBot(srv as httpd.Server) {
     return botWith(BOT_TOKEN, "http://" + httpd.address($srv) + "/api/v10");
 }
 
-def const SENT as string init '{"id":"2000000000000000002","channel_id":"3000000000000000003","content":"hi"}';
+def const SENT as string init '{"id":"2000000000000000002","channel_id":"3000000000000000003",' +
+    '"content":"hi"}';
 
 func testCreateMessageAsTheBot() {
     def srv as httpd.Server init httpd.listen("127.0.0.1:0");
@@ -567,7 +574,8 @@ func answerTo(body as string) {
         NOW);
 }
 
-def const PING as string init '{"id":"1","application_id":"1000000000000000001","type":1,"token":"tok","version":1}';
+def const PING as string init '{"id":"1","application_id":"1000000000000000001","type":1,' +
+    '"token":"tok","version":1}';
 
 func testPingIsAnsweredWithPong() {
     def a as HttpAnswer init answerTo(PING);
@@ -576,8 +584,9 @@ func testPingIsAnsweredWithPong() {
 }
 
 func testCommandIsDispatched() {
-    def body as string init '{"id":"5","application_id":"1000000000000000001","type":2,"token":"tok",' +
-        '"guild_id":"7","channel_id":"8","member":{"user":{"id":"42","username":"ada"}},' +
+    def body as string init '{"id":"5","application_id":"1000000000000000001","type":2,' +
+        '"token":"tok","guild_id":"7","channel_id":"8",' +
+        '"member":{"user":{"id":"42","username":"ada"}},' +
         '"data":{"name":"roll","options":[{"name":"dice","type":3,"value":"2d6"}]}}';
     def a as HttpAnswer init answerTo($body);
     testing.assertEqual($a.status, 200);
@@ -587,8 +596,8 @@ func testCommandIsDispatched() {
 }
 
 func testButtonPressIsDispatchedByPrefix() {
-    def body as string init '{"id":"6","application_id":"1000000000000000001","type":3,"token":"tok",' +
-        '"user":{"id":"42","username":"ada"},"message":{"id":"99"},' +
+    def body as string init '{"id":"6","application_id":"1000000000000000001","type":3,' +
+        '"token":"tok","user":{"id":"42","username":"ada"},"message":{"id":"99"},' +
         '"data":{"custom_id":"ack:17","component_type":2}}';
     def a as HttpAnswer init answerTo($body);
     testing.assertEqual(
@@ -597,7 +606,8 @@ func testButtonPressIsDispatchedByPrefix() {
 }
 
 func testUnknownCommandGetsAnEphemeralNote() {
-    def body as string init '{"id":"5","application_id":"1","type":2,"token":"tok","data":{"name":"nope"}}';
+    def body as string init '{"id":"5","application_id":"1","type":2,"token":"tok",' +
+        '"data":{"name":"nope"}}';
     def a as HttpAnswer init answerTo($body);
     testing.assertEqual($a.status, 200);
     testing.assertTrue(strings.contains($a.body, '"flags":64'));
@@ -615,14 +625,13 @@ func testSignatureIsCheckedFirst() {
     testing.assertEqual(handleInteraction($ix, signed(PING, $old), $old, $body, NOW).status, 401);
     # Not JSON, but signed: the signature passes, then the body is refused.
     def junk as string init "not json";
-    testing.assertEqual(
-        handleInteraction($ix, signed($junk, $ts), $ts, encoding.encode("utf-8", $junk), NOW).status,
-        400);
+    def raw as bytes init encoding.encode("utf-8", $junk);
+    testing.assertEqual(handleInteraction($ix, signed($junk, $ts), $ts, $raw, NOW).status, 400);
 }
 
 func testSubcommandOptionsAreRead() {
-    def i as Interaction init parseInteraction('{"id":"5","application_id":"1","type":2,"token":"t",' +
-        '"data":{"name":"config","options":[{"name":"set","type":1,"options":[' +
+    def i as Interaction init parseInteraction('{"id":"5","application_id":"1","type":2,' +
+        '"token":"t","data":{"name":"config","options":[{"name":"set","type":1,"options":[' +
         '{"name":"key","type":3,"value":"color"},{"name":"count","type":4,"value":3},' +
         '{"name":"on","type":5,"value":true}]}]}}');
     testing.assertEqual($i.command, "config");
@@ -769,7 +778,8 @@ func testEditClearsOmittedParts() {
     testing.assertEqual(task.wait($t).body, '{"embeds":[],"components":[],"content":"closed"}');
     testing.assertEqual(
         renderResponse(updateMessage(embed(message(), "T", "d", 1))),
-        '{"type":7,"data":{"content":"","components":[],"embeds":[{"title":"T","description":"d","color":1}]}}');
+        '{"type":7,"data":{"content":"","components":[],"embeds":[{"title":"T","description":"d",' +
+            '"color":1}]}}');
 }
 
 func replyTooLong() {
@@ -810,7 +820,8 @@ func updateFromCommand(i as Interaction) {
 func commandAnsweredWithUpdate() {
     def ix as Interactions init interactions(encoding.toText("hex", KEYS.public));
     $ix = onCommand($ix, "roll", updateFromCommand);
-    def body as string init '{"id":"5","application_id":"1","type":2,"token":"tok","data":{"name":"roll"}}';
+    def body as string init '{"id":"5","application_id":"1","type":2,"token":"tok",' +
+        '"data":{"name":"roll"}}';
     def ts as string init convert.toString(NOW);
     handleInteraction($ix, signed($body, $ts), $ts, encoding.encode("utf-8", $body), NOW);
 }
@@ -819,7 +830,8 @@ func commandAnsweredWithUpdate() {
 # handler gets an empty choice list (type 8).
 func testResponseFitsTheInteraction() {
     testing.assertThrows("commandAnsweredWithUpdate", "discord");
-    def a as HttpAnswer init answerTo('{"id":"5","application_id":"1","type":4,"token":"tok","data":{"name":"roll"}}');
+    def a as HttpAnswer init answerTo('{"id":"5","application_id":"1","type":4,"token":"tok",' +
+        '"data":{"name":"roll"}}');
     testing.assertEqual($a.body, '{"type":8,"data":{"choices":[]}}');
 }
 
@@ -852,7 +864,8 @@ func testContextMenuCommandIsDispatched() {
         interactions(encoding.toText("hex", KEYS.public)),
         "Report Message",
         reportHandler);
-    def body as string init '{"id":"5","application_id":"1","type":2,"token":"tok","data":{"name":"Report Message","type":3}}';
+    def body as string init '{"id":"5","application_id":"1","type":2,"token":"tok",' +
+        '"data":{"name":"Report Message","type":3}}';
     def ts as string init convert.toString(NOW);
     def a as HttpAnswer init handleInteraction(
         $ix,
@@ -870,9 +883,18 @@ def const BOUND_MS as int init 20000;
 
 def const WS_GUID as string init "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
-def const READY_D as string init '{"v":10,"user":{"id":"10","username":"jbot","discriminator":"0","global_name":null,"bot":true},"guilds":[{"id":"20","unavailable":true},{"id":"21","unavailable":true}],"session_id":"sess1","resume_gateway_url":"ws://ADDR/resume","application":{"id":"30","flags":0}}';
+def const READY_D as string init '{"v":10,"user":{"id":"10","username":"jbot",' +
+    '"discriminator":"0","global_name":null,"bot":true},"guilds":[{"id":"20","unavailable":true},' +
+    '{"id":"21","unavailable":true}],"session_id":"sess1",' +
+    '"resume_gateway_url":"ws://ADDR/resume","application":{"id":"30","flags":0}}';
 
-def const MSG_D as string init '{"id":"100","channel_id":"200","guild_id":"20","author":{"id":"11","username":"ada","discriminator":"0","global_name":"Ada"},"member":{"roles":[]},"content":"hello <@10>","timestamp":"2026-12-13T10:00:00.000000+00:00","edited_timestamp":null,"tts":false,"mention_everyone":false,"mentions":[{"id":"10","username":"jbot","discriminator":"0","global_name":null,"bot":true}],"mention_roles":[],"attachments":[],"embeds":[],"pinned":false,"type":0}';
+def const MSG_D as string init '{"id":"100","channel_id":"200","guild_id":"20",' +
+    '"author":{"id":"11","username":"ada","discriminator":"0","global_name":"Ada"},' +
+    '"member":{"roles":[]},"content":"hello <@10>",' +
+    '"timestamp":"2026-12-13T10:00:00.000000+00:00","edited_timestamp":null,"tts":false,' +
+    '"mention_everyone":false,"mentions":[{"id":"10","username":"jbot","discriminator":"0",' +
+    '"global_name":null,"bot":true}],"mention_roles":[],"attachments":[],"embeds":[],' +
+    '"pinned":false,"type":0}';
 
 def const ROOT_PATH as string init "/?v=10&encoding=json";
 def const RESUME_PATH as string init "/resume?v=10&encoding=json";
@@ -1441,7 +1463,8 @@ func testReconnectsRunOut() {
     }
     testing.assertEqual($got.closeCode, 4008);
     testing.assertEqual($got.code, 0);
-    for (def want in ["path " + ROOT_PATH, "", "close:4000", "path " + ROOT_PATH, "", "close:1000"]) {
+    def opened as string init "path " + ROOT_PATH;
+    for (def want in [$opened, "", "close:4000", $opened, "", "close:1000"]) {
         def report as string init fakeNext($run);
         if ($want != "") {
             testing.assertEqual($report, $want);
@@ -1551,6 +1574,8 @@ func testMalformedMessagesEndTheGateway() {
         'send {"op":0,"s":-1,"t":"X","d":{}}',
         'send {"op":0,"s":1,"t":"X"}',
         'send {"op":42,"d":null}',
+        'send {"op":99999999999999999999999}',
+        'send {"op":0,"s":99999999999999999999999,"t":"X","d":{}}',
         'send {"op":9,"d":"yes"}',
         'send {"op":10,"d":{"heartbeat_interval":45000}}',
         'send {"op":0,"s":1,"t":"MESSAGE_CREATE","d":{"channel_id":"1"}}',
@@ -1630,7 +1655,9 @@ func testGatewayAsksDiscordForTheUrl() {
 func testNoSessionStartsLeft() {
     def srv as httpd.Server init httpd.listen("127.0.0.1:0");
     defer httpd.shutdown($srv);
-    def reply as string init '{"url":"wss://gateway.discord.gg","shards":1,"session_start_limit":{"total":1000,"remaining":0,"reset_after":5000,"max_concurrency":1}}';
+    def reply as string init '{"url":"wss://gateway.discord.gg","shards":1,' +
+        '"session_start_limit":{"total":1000,"remaining":0,"reset_after":5000,' +
+        '"max_concurrency":1}}';
     def t as task of ApiSeen init spawn {
         return answerApi($srv, 200, $reply, {});
     };
@@ -1770,7 +1797,8 @@ func testMessageCreateDecodes() {
 func testMessageUpdateDecodes() {
     def ev as Event init decoded(
         "MESSAGE_UPDATE",
-        '{"id":"100","channel_id":"200","edited_timestamp":"2026-12-13T10:05:00+00:00","content":"edited"}');
+        '{"id":"100","channel_id":"200","edited_timestamp":"2026-12-13T10:05:00+00:00",' +
+            '"content":"edited"}');
     match ($ev) {
         when MessageUpdate(e) {
             testing.assertEqual($e.message.id, "100");
@@ -1798,7 +1826,9 @@ func testMessageDeleteDecodes() {
     }
 }
 
-def const REACTION_D as string init '{"user_id":"11","channel_id":"200","message_id":"100","guild_id":"20","message_author_id":"10","member":{"roles":[]},"emoji":{"id":"300","name":"jen","animated":true},"burst":false,"burst_colors":[],"type":0}';
+def const REACTION_D as string init '{"user_id":"11","channel_id":"200","message_id":"100",' +
+    '"guild_id":"20","message_author_id":"10","member":{"roles":[]},"emoji":{"id":"300",' +
+    '"name":"jen","animated":true},"burst":false,"burst_colors":[],"type":0}';
 
 func testReactionsDecode() {
     def add as Event init decoded("MESSAGE_REACTION_ADD", REACTION_D);
@@ -1819,7 +1849,8 @@ func testReactionsDecode() {
     }
     def remove as Event init decoded(
         "MESSAGE_REACTION_REMOVE",
-        '{"user_id":"11","channel_id":"200","message_id":"100","emoji":{"id":null,"name":"❤"},"burst":true,"type":1}');
+        '{"user_id":"11","channel_id":"200","message_id":"100","emoji":{"id":null,"name":"❤"},' +
+            '"burst":true,"type":1}');
     match ($remove) {
         when ReactionRemove(e) {
             testing.assertEqual($e.reaction.emojiId, "");
@@ -1831,7 +1862,9 @@ func testReactionsDecode() {
     }
 }
 
-def const MEMBER_D as string init '{"guild_id":"20","user":{"id":"12","username":"bob","discriminator":"0","global_name":null},"nick":"Bobby","roles":["400","401"],"joined_at":"2026-12-01T09:00:00+00:00","deaf":false,"mute":false,"flags":0,"pending":true}';
+def const MEMBER_D as string init '{"guild_id":"20","user":{"id":"12","username":"bob",' +
+    '"discriminator":"0","global_name":null},"nick":"Bobby","roles":["400","401"],' +
+    '"joined_at":"2026-12-01T09:00:00+00:00","deaf":false,"mute":false,"flags":0,"pending":true}';
 
 func testMembersDecode() {
     def add as Event init decoded("GUILD_MEMBER_ADD", MEMBER_D);
@@ -1850,7 +1883,8 @@ func testMembersDecode() {
     }
     def update as Event init decoded(
         "GUILD_MEMBER_UPDATE",
-        '{"guild_id":"20","user":{"id":"12","username":"bob","discriminator":"0","global_name":"Bob"},"nick":null,"roles":[],"joined_at":null}');
+        '{"guild_id":"20","user":{"id":"12","username":"bob","discriminator":"0",' +
+            '"global_name":"Bob"},"nick":null,"roles":[],"joined_at":null}');
     match ($update) {
         when MemberUpdate(e) {
             testing.assertEqual($e.member.nick, "");
@@ -1863,7 +1897,8 @@ func testMembersDecode() {
     }
     def remove as Event init decoded(
         "GUILD_MEMBER_REMOVE",
-        '{"guild_id":"20","user":{"id":"12","username":"bob","discriminator":"0","global_name":null}}');
+        '{"guild_id":"20","user":{"id":"12","username":"bob","discriminator":"0",' +
+            '"global_name":null}}');
     match ($remove) {
         when MemberRemove(e) {
             testing.assertEqual($e.guildId, "20");
@@ -1901,7 +1936,8 @@ func testMalformedEventsAreRefused() {
         ["MESSAGE_REACTION_ADD", '{"user_id":"1","channel_id":"2","message_id":"3"}'],
         [
             "MESSAGE_REACTION_REMOVE",
-            '{"user_id":"1","channel_id":"2","message_id":"3","emoji":{"id":null,"name":"x"},"burst":"no"}'
+            '{"user_id":"1","channel_id":"2","message_id":"3","emoji":{"id":null,"name":"x"},' +
+                '"burst":"no"}'
         ],
         ["GUILD_MEMBER_ADD", '{"guild_id":"20","user":{"id":"12","username":"bob"}}'],
         ["GUILD_MEMBER_UPDATE", '{"guild_id":"20","roles":[]}'],
@@ -1912,5 +1948,59 @@ func testMalformedEventsAreRefused() {
             "decodeEvent",
             [$bad[0], 1, json.decode("\{\"d\":" + $bad[1] + "\}")],
             "discord");
+    }
+}
+
+# answerLatin1 answers one request with a page that is not UTF-8, as a proxy
+# in front of the API may.
+func answerLatin1(srv as httpd.Server, status as int) {
+    def page as bytes init encoding.encode("utf-8", "Zugriff verweigert f");
+    $page[] = 0xfc;
+    httpd.respond(httpd.accept($srv), $status, $page);
+}
+
+func testAReplyThatIsNotUtf8KeepsItsStatus() {
+    for (def status in [200, 502]) {
+        def srv as httpd.Server init httpd.listen("127.0.0.1:0");
+        def t as task of null init spawn {
+            answerLatin1($srv, $status);
+            answerLatin1($srv, $status);
+        };
+        def r as http.Response init send("http://" + httpd.address($srv) + "/webhook", "x");
+        def got as DiscordError;
+        try {
+            createMessage(localBot($srv), "3000000000000000003", content(message(), "hi"));
+        } catch (e) {
+            $got = $e;
+        }
+        task.wait($t);
+        httpd.shutdown($srv);
+        testing.assertEqual($r.status, $status);
+        testing.assertEqual($got.kind, "discord");
+        testing.assertEqual($got.status, $status);
+    }
+}
+
+func testHugeNumbersInAnApiErrorKeepItsStatus() {
+    for (def extra in [
+        '"code":99999999999999999999999',
+        '"retry_after":1e300',
+        '"retry_after":99999999999999999999999'
+    ]) {
+        def got as DiscordError;
+        try {
+            apiError(http.Response{
+                status: 429,
+                statusText: "",
+                headers: {},
+                body: '{"message":"slow",' + $extra + '}'
+            });
+        } catch (e) {
+            $got = $e;
+        }
+        testing.assertEqual($got.kind, "discord");
+        testing.assertEqual($got.status, 429);
+        testing.assertEqual($got.code, 0);
+        testing.assertFalse(waitForRetry($got, 1000));
     }
 }
