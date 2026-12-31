@@ -2004,3 +2004,34 @@ func testHugeNumbersInAnApiErrorKeepItsStatus() {
         testing.assertFalse(waitForRetry($got, 1000));
     }
 }
+
+# garbled answers one request with these bytes and closes once the client has.
+func garbled(listener as net.Listener, reply as string) {
+    def c as net.Conn init net.accept($listener);
+    net.readBytes($c, 65536);
+    net.writeBytes($c, encoding.encode("utf-8", $reply));
+    net.readAll($c);
+    net.close($c);
+}
+
+# An answer that is no HTTP keeps http's kind: the request may have arrived, so
+# it is no DiscordError.
+func testMalformedFramingKeepsKindHttp() {
+    def listener as net.Listener init net.listen("127.0.0.1:0");
+    def c as Client init botWith("t0k3n", "http://" + net.address($listener));
+    def badLength as string init "HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\n";
+    for (def reply in ["NOT-HTTP nonsense\r\n\r\n", $badLength]) {
+        def t as task of null init spawn {
+            garbled($listener, $reply);
+        };
+        try {
+            createMessage($c, "3000000000000000003", content(message(), "hi"));
+            throw Error{kind: "missed", message: "a garbled answer"};
+        } catch (e) {
+            testing.assertEqual($e.kind, "http");
+            testing.assertTrue(strings.startsWith($e.message, "discord: "));
+        }
+        task.wait($t);
+    }
+    net.close($listener);
+}

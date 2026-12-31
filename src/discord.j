@@ -663,7 +663,7 @@ export def const DEFAULT_API as string init "https://discord.com/api/v10";
 
 # The deck's version, in the User-Agent Discord asks bots to send. Kept equal
 # to `package.version` in deck.toml by tools/check-extra.sh.
-def const DECK_VERSION as string init "0.5.0";
+def const DECK_VERSION as string init "0.5.1";
 
 # Request timeout of the REST calls, in milliseconds.
 def const TIMEOUT_MS as int init 30000;
@@ -1154,6 +1154,11 @@ func apiCall(
         if ($e.kind == "net") {
             netFailed($e, $secret);
         }
+        # malformed framing: an http.HttpError since jennifer 0.31.0, which
+        # transportFailed cannot take
+        if ($e.kind == "http") {
+            throw Error{kind: "http", message: "discord: " + redact($e.message, $secret)};
+        }
         transportFailed($e, $secret);
     }
     def resp as http.Response init textResponse($raw);
@@ -1186,8 +1191,8 @@ func netFailed(e as net.NetError, secret as string) {
 }
 
 # transportFailed rethrows any other transport failure with the secret
-# removed and its kind kept ("limit", "timeout", "closed", "cancelled", or
-# http's own for malformed framing): the request may have reached Discord,
+# removed and its kind kept ("limit", "timeout", "closed", "cancelled"; the
+# caller does the same for http's own): the request may have reached Discord,
 # so it is never a DiscordError, whose status 0 means nothing was sent.
 func transportFailed(e as Error, secret as string) {
     throw Error{kind: $e.kind, message: "discord: " + redact($e.message, $secret)};
